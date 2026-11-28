@@ -9,12 +9,22 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
+
 jobs:
   enforce:
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
 
     steps:
-      - uses: rudderlabs/pr-description-enforcer@v1.0.0
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        with:
+          egress-policy: audit
+
+      - uses: khulnasoft/pr-description-enforcer@1354172a4395fcfaa645b59cf8ef3cefa19e4f6d # v1.1.0
         with:
           repo-token: '${{ secrets.GITHUB_TOKEN }}'
           placeholder-regex: '< Replace .* >'

@@ -1,88 +1,136 @@
-.PHONY: help default test test-run test-teardown generate lint fmt
+TEMP_DIR := ./.tmp
+GO ?= go
+JOBS ?= 8
 
-GO=go
-LDFLAGS?=-s -w
-TESTFILE=_testok
+.DEFAULT_GOAL := help
 
-# go tools versions
-GOLANGCI=github.com/golangci/golangci-lint/cmd/golangci-lint@v1.63.4
-gofumpt=mvdan.cc/gofumpt@latest
-govulncheck=golang.org/x/vuln/cmd/govulncheck@latest
-goimports=golang.org/x/tools/cmd/goimports@latest
-mockgen=go.uber.org/mock/mockgen@v0.4.0
-gotestsum=gotest.tools/gotestsum@v1.11.0
-protoc-gen-go=google.golang.org/protobuf/cmd/protoc-gen-go@v1.33.0
-protoc-gen-go-grpc=google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.3.0
-gitleaks=github.com/zricethezav/gitleaks/v8@v8.18.4
+# Tool versions #################################
+BENCHSTAT_VERSION := v0.0.0-20261117185222-4febdb082b2c
+GOLICENSES_VERSION := v5.0.1
+GOLANGCI_VERSION := v2.14.0
+GOFUMPT_VERSION := v0.12.0
+GOVULNCHECK_VERSION := v1.10.0
+GCI_VERSION := v0.13.7
+MOCKGEN_VERSION := v0.6.0
+GOTESTSUM_VERSION := v1.13.0
+PROTOC_GEN_GO_VERSION := v1.33.0
+PROTOC_GEN_GO_GRPC_VERSION := v1.3.0
+GITLEAKS_VERSION := v8.18.4
 
-default: lint
+GO_TOOLS := \
+	golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION) \
+	github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION) \
+	mvdan.cc/gofumpt@$(GOFUMPT_VERSION) \
+	golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) \
+	github.com/daixiang0/gci@$(GCI_VERSION) \
+	go.uber.org/mock/mockgen@$(MOCKGEN_VERSION) \
+	gotest.tools/gotestsum@$(GOTESTSUM_VERSION) \
+	google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION) \
+	google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION) \
+	github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
 
-generate: install-tools
+# Formatting variables #################################
+BOLD := $(shell tput -T linux bold)
+PURPLE := $(shell tput -T linux setaf 5)
+GREEN := $(shell tput -T linux setaf 2)
+CYAN := $(shell tput -T linux setaf 6)
+RED := $(shell tput -T linux setaf 1)
+RESET := $(shell tput -T linux sgr0)
+TITLE := $(BOLD)$(PURPLE)
+SUCCESS := $(BOLD)$(GREEN)
+FAIL := $(BOLD)$(RED)
+
+TOOL_DIR := $(CURDIR)/$(TEMP_DIR)
+
+define title
+	@printf "$(TITLE)%s$(RESET)\n" "$(1)"
+endef
+
+# Test variables #################################
+COVERAGE_THRESHOLD := 28  # the quality gate lower threshold for unit test total % coverage (by function statements)
+
+## Bootstrapping targets #################################
+
+.PHONY: bootstrap
+bootstrap: $(TEMP_DIR) bootstrap-go bootstrap-tools ## Download and install all tooling dependencies (+ prep tooling in the ./.tmp dir)
+	$(call title,Bootstrapping dependencies)
+	@echo "$(SUCCESS)Done$(RESET)"
+
+.PHONY: bootstrap-go
+bootstrap-go:
+	$(GO) mod download
+
+$(TEMP_DIR):
+	mkdir -p $@
+
+.PHONY: bootstrap-tools
+bootstrap-tools: $(TEMP_DIR) ## Install all project tools into ./.tmp
+	curl -sSfL https://raw.githubusercontent.com/khulnasoft/go-licenses/master/golicenses.sh | sh -s -- -b $(TOOL_DIR)/ $(GOLICENSES_VERSION)
+	printf '%s\n' $(GO_TOOLS) | xargs -P $(JOBS) -I{} env GOBIN=$(TOOL_DIR) $(GO) install {}
+
+.PHONY: generate
+generate: $(TEMP_DIR)  ## Generate code
+	$(call title,Generating code)
+	$(TOOL_DIR)/gofumpt -l -w .
 	$(GO) generate ./...
 
-test: install-tools test-run test-teardown
+.PHONY: static-analysis
+static-analysis: check-go-mod-tidy check-licenses ## Run all static analysis checks
 
-test-run: ## Run all unit tests
-ifeq ($(filter 1,$(debug) $(RUNNER_DEBUG)),)
-	$(eval TEST_CMD = SLOW=0 gotestsum --format pkgname-and-test-fails --)
-	$(eval TEST_OPTIONS = -race -p=1 -v -failfast -shuffle=on -coverprofile=profile.out -covermode=atomic -coverpkg=./... -vet=all --timeout=15m)
-else
-	$(eval TEST_CMD = SLOW=0 go test)
-	$(eval TEST_OPTIONS = -race -p=1 -v -failfast -shuffle=on -coverprofile=profile.out -covermode=atomic -coverpkg=./... -vet=all --timeout=15m)
-endif
-ifdef package
-ifdef exclude
-	$(eval FILES = `go list ./$(package)/... | egrep -iv '$(exclude)'`)
-	$(TEST_CMD) -count=1 $(TEST_OPTIONS) $(FILES) && touch $(TESTFILE) || true
-else
-	$(TEST_CMD) $(TEST_OPTIONS) ./$(package)/... && touch $(TESTFILE) || true
-endif
-else ifdef exclude
-	$(eval FILES = `go list ./... | egrep -iv '$(exclude)'`)
-	$(TEST_CMD) -count=1 $(TEST_OPTIONS) $(FILES) && touch $(TESTFILE) || true
-else
-	$(TEST_CMD) -count=1 $(TEST_OPTIONS) ./... && touch $(TESTFILE) || true
-endif
+.PHONY: check-licenses
+check-licenses:  ## Ensure transitive dependencies are compliant with the current license policy
+	$(call title,Checking for license compliance)
+	$(TOOL_DIR)/golicenses check ./...
 
-test-teardown:
-	@if [ -f "$(TESTFILE)" ]; then \
-    	echo "Tests passed, tearing down..." ;\
-		rm -f $(TESTFILE) ;\
-		echo "mode: atomic" > coverage.txt ;\
-		find . -name "profile.out" | while read file; do grep -v 'mode: atomic' $${file} >> coverage.txt; rm -f $${file}; done ;\
-	else \
-    	rm -f coverage.txt coverage.html ; find . -name "profile.out" | xargs rm -f ;\
-		echo "Tests failed :-(" ;\
-		exit 1 ;\
-	fi
+## Testing targets #################################
 
-coverage:
-	go tool cover -html=coverage.txt -o coverage.html
+.PHONY: unit
+unit: $(TEMP_DIR)  ## Run unit tests (with coverage)
+	$(call title,Running unit tests)
+	$(TOOL_DIR)/gotestsum --format standard-verbose -- -coverprofile $(TEMP_DIR)/unit-coverage-details.txt ./...
+	@.github/scripts/coverage.py $(COVERAGE_THRESHOLD) $(TEMP_DIR)/unit-coverage-details.txt
 
-test-with-coverage: test coverage
+.PHONY: check-go-mod-tidy
+check-go-mod-tidy:
+	@ .github/scripts/go-mod-tidy-check.sh && echo "go.mod and go.sum are tidy!"
 
-help: ## Show the available commands
-	@grep -E '^[0-9a-zA-Z_-]+:.*?## .*$$' ./Makefile | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
+.PHONY: test
+test:  ## Run tests; package=<dir> scopes to one package tree, exclude=<regex> skips matching packages
+	@pkgs="$$($(GO) list ./... )"; \
+	if [ -n "$(package)" ]; then pkgs="$$($(GO) list ./$(package)/... )"; fi; \
+	if [ -n "$(exclude)" ]; then pkgs="$$(printf '%s\n' "$$pkgs" | grep -v '$(exclude)')"; fi; \
+	[ -n "$$pkgs" ] || { echo "$(FAIL)No packages matched$(RESET)"; exit 1; }; \
+	$(GO) test -v $$pkgs
 
-install-tools:
-	$(GO) install $(gotestsum)
-	$(GO) install $(mockgen)
-	$(GO) install $(protoc-gen-go)
-	$(GO) install $(protoc-gen-go-grpc)
+## Application targets #################################
 
-.PHONY: lint
-lint: fmt ## Run linters on all go files
-	$(GO) run $(GOLANGCI) run -v
-	@$(MAKE) sec
+.PHONY: fmt
+fmt: $(TEMP_DIR) ## Formats all go files
+	$(call title,Formatting code)
+	$(TOOL_DIR)/gofumpt -l -w -extra .
+	$(TOOL_DIR)/gci write -s standard -s default -s "prefix(github.com/khulnasoft)" -s "prefix($$($(GO) list -m ))" --skip-generated .
 
 .PHONY: sec
 sec: ## Run security checks
-	$(GO) run $(gitleaks) detect .
-	$(GO) run $(govulncheck) ./...
+	$(TOOL_DIR)/gitleaks detect .
+	$(TOOL_DIR)/govulncheck $$($(GO) list ./... | grep -v '/testhelper' )
 
-.PHONY: fmt
-fmt: install-tools ## Formats all go files
-	$(GO) generate ./...
-	$(GO) run $(govulncheck) ./...
-	$(GO) run $(gofumpt) -l -w -extra  .
-	find . -type f -name '*.go' -exec grep -L -E 'Code generated by .*\. DO NOT EDIT.' {} + | xargs $(GO) run $(goimports) -format-only -w -local=github.com/khulnasoft
+.PHONY: lint
+lint: fmt ## Run linters on all go files
+	$(TOOL_DIR)/golangci-lint run -v
+	@$(MAKE) sec
+
+.PHONY: lint-fix
+lint-fix: fmt ## Run linters on all go files and fix them
+	$(TOOL_DIR)/golangci-lint run --fix -v
+	@$(MAKE) sec
+
+.PHONY: clean
+clean: ## Remove bootstrapped tools and generated artifacts
+	rm -rf $(TEMP_DIR)
+
+## Halp! #################################
+
+.PHONY: help
+help:  ## Display this help
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "$(BOLD)$(CYAN)%-25s$(RESET)%s\n", $$1, $$2}'
