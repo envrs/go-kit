@@ -1,6 +1,6 @@
 package config
 
-// Rudder server supported config constants
+// Khulnasoft server supported config constants
 const (
 	EmbeddedMode       = "embedded"
 	MasterMode         = "master"
