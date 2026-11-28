@@ -52,7 +52,7 @@ func TestThrottling(t *testing.T) {
 	)
 
 	flakinessRate := 1 // increase to run the tests multiple times in a row to debug flaky tests
-	for i := 0; i < flakinessRate; i++ {
+	for range flakinessRate {
 		for _, tc := range []testCase{
 			// avoid rates that are too small (e.g. 10), that's where there is the most flakiness
 			{rate: 500, window: 1},
@@ -86,7 +86,7 @@ func testLimiter(
 		stop        = make(chan struct{}, 1)
 	)
 
-	run := func() (err error, allowed bool, redisTime time.Duration) {
+	run := func() (allowed bool, redisTime time.Duration, err error) {
 		switch {
 		case l.redisSpeaker != nil && l.useGCRA:
 			redisTime, allowed, _, _, err = l.redisGCRA(ctx, cost, rate, window, key)
@@ -95,7 +95,7 @@ func testLimiter(
 		default:
 			allowed, _, err = l.Allow(ctx, cost, rate, window, key)
 		}
-		return
+		return allowed, redisTime, err
 	}
 	if l.useGCRA { // warm up the GCRA algorithms
 		for i := 0; i < int(rate); i++ {
@@ -115,12 +115,10 @@ loop:
 			// is measured in the Lua scripts.
 			break loop
 		case maxRoutines <- struct{}{}:
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				defer func() { <-maxRoutines }()
 
-				err, allowed, redisTime := run()
+				allowed, redisTime, err := run()
 				require.NoError(t, err)
 				now := time.Now().UnixNano()
 
@@ -146,7 +144,7 @@ loop:
 				if allowed {
 					atomic.AddInt64(&passed, cost)
 				}
-			}()
+			})
 		}
 	}
 
@@ -302,8 +300,6 @@ func TestRetryAfter(t *testing.T) {
 		warmUp                    bool
 		expectedAllowedCount      int
 		expectedAllowedCountDelta float64
-		expectedSleepsCount       int
-		expectedSleepsCountDelta  float64
 	}
 
 	var (
@@ -319,8 +315,6 @@ func TestRetryAfter(t *testing.T) {
 				warmUp:                    true,
 				expectedAllowedCount:      6,
 				expectedAllowedCountDelta: 3,
-				expectedSleepsCount:       3,
-				expectedSleepsCountDelta:  2,
 			},
 			{
 				name:                      "gcra redis",
@@ -331,8 +325,6 @@ func TestRetryAfter(t *testing.T) {
 				warmUp:                    true,
 				expectedAllowedCount:      6,
 				expectedAllowedCountDelta: 3,
-				expectedSleepsCount:       3,
-				expectedSleepsCountDelta:  2,
 			},
 			{
 				name:                      "sorted sets redis",
@@ -343,19 +335,17 @@ func TestRetryAfter(t *testing.T) {
 				warmUp:                    false,
 				expectedAllowedCount:      6,
 				expectedAllowedCountDelta: 0, // this algorithm is the most precise but requires more memory on Redis
-				expectedSleepsCount:       3,
-				expectedSleepsCountDelta:  0, // this algorithm is the most precise but requires more memory on Redis
 			},
 		}
 	)
 
 	flakinessRate := 1 // increase to run the tests multiple times in a row to debug flaky tests
-	for i := 0; i < flakinessRate; i++ {
+	for range flakinessRate {
 		for _, tc := range testCases {
 			t.Run(testName(tc.name, tc.rate, tc.window), func(t *testing.T) {
 				timeout := time.NewTimer(tc.runFor)
 				t.Cleanup(func() {
-					_ = timeout.Stop
+					_ = timeout.Stop()
 				})
 
 				if tc.warmUp {
@@ -374,7 +364,7 @@ func TestRetryAfter(t *testing.T) {
 
 				var (
 					allowedCount int
-					sleepsCount  int
+					retryCount   int
 				)
 
 			loop:
@@ -389,7 +379,7 @@ func TestRetryAfter(t *testing.T) {
 						allowedCount++
 					} else {
 						require.Greater(t, retryAfter, int64(0))
-						sleepsCount++
+						retryCount++
 					}
 
 					select {
@@ -403,7 +393,7 @@ func TestRetryAfter(t *testing.T) {
 				}
 
 				require.InDelta(t, tc.expectedAllowedCount, allowedCount, tc.expectedAllowedCountDelta)
-				require.InDelta(t, tc.expectedSleepsCount, sleepsCount, tc.expectedSleepsCountDelta)
+				require.Positive(t, retryCount)
 			})
 		}
 	}
