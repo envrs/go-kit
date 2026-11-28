@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -35,14 +36,56 @@ type FileInfo struct {
 	LastModified time.Time
 }
 
+type (
+	DownloadOption  func(*downloadOptions)
+	downloadOptions struct {
+		offset         int64
+		length         int64
+		isRangeRequest bool
+	}
+)
+
+// If offset is negative, it will be set to 0
+func WithDownloadOffSet(offset int64) DownloadOption {
+	return WithDownloadOffSetAndLength(offset, 0)
+}
+
+// If offset is negative, it will be set to 0
+// If length is zero it will read the entire file from the offset
+// If length is negative, it will read the entire file from the offset
+func WithDownloadOffSetAndLength(offset, length int64) DownloadOption {
+	return func(o *downloadOptions) {
+		if offset < 0 {
+			offset = 0
+		}
+		if length < 0 {
+			length = 0
+		}
+		o.offset = offset
+		o.length = length
+		o.isRangeRequest = true
+	}
+}
+
+func applyDownloadOptions(opts ...DownloadOption) downloadOptions {
+	downloadOpts := downloadOptions{}
+	for _, opt := range opts {
+		opt(&downloadOpts)
+	}
+	return downloadOpts
+}
+
 // FileManager is able to manage files in a storage provider
 type FileManager interface {
 	// ListFilesWithPrefix starts a list session for files with given prefix
 	ListFilesWithPrefix(ctx context.Context, startAfter, prefix string, maxItems int64) ListSession
-	// Download downloads the file with given key to the passed in file
-	Download(context.Context, *os.File, string) error
+	// Download retrieves an object with the given key and writes it to the provided writer.
+	// You can Pass *os.File instead of io.WriterAt to write the downloaded data on disk.
+	Download(context.Context, io.WriterAt, string, ...DownloadOption) error
 	// Upload uploads the passed in file to the file manager
 	Upload(context.Context, *os.File, ...string) (UploadedFile, error)
+	// UploadReader uploads the passed io.Reader to the file manager
+	UploadReader(ctx context.Context, objName string, rdr io.Reader) (UploadedFile, error)
 	// Delete deletes the file(s) with given key(s)
 	Delete(ctx context.Context, keys []string) error
 
@@ -66,13 +109,9 @@ type ListSession interface {
 // Settings for file manager
 type Settings struct {
 	Provider string
-	Config   map[string]interface{}
+	Config   map[string]any
 	Logger   logger.Logger
 	Conf     *config.Config
-
-	// when GCSUploadIfNotExist is set to true, the client uploads to GCS storage
-	// only if a file with the same name doesn't exist already
-	GCSUploadIfNotExist bool
 }
 
 // New returns file manager backed by configured provider
@@ -87,16 +126,16 @@ func New(settings *Settings) (FileManager, error) {
 	}
 
 	switch settings.Provider {
-	case "S3_DATALAKE":
-		return NewS3Manager(settings.Config, log, getDefaultTimeout(conf, settings.Provider))
-	case "S3":
-		return NewS3Manager(settings.Config, log, getDefaultTimeout(conf, settings.Provider))
+	case "S3_DATALAKE", "S3":
+		return NewS3Manager(conf, settings.Config, log, getDefaultTimeout(conf, settings.Provider))
+	case "ALIBABA_OSS":
+		return NewOSSManager(conf, settings.Config, log, getDefaultTimeout(conf, settings.Provider))
 	case "GCS":
-		return NewGCSManager(settings.Config, log, getDefaultTimeout(conf, settings.Provider),
-			WithGCSUploadIfObjectNotExist(settings.GCSUploadIfNotExist),
-		)
+		return NewGCSManager(settings.Config, log, getDefaultTimeout(conf, settings.Provider))
 	case "AZURE_BLOB":
 		return NewAzureBlobManager(settings.Config, log, getDefaultTimeout(conf, settings.Provider))
+	case "ONELAKE":
+		return NewOneLakeManager(settings.Config, log, getDefaultTimeout(conf, settings.Provider))
 	case "MINIO":
 		return NewMinioManager(settings.Config, log, getDefaultTimeout(conf, settings.Provider))
 	case "DIGITAL_OCEAN_SPACES":
@@ -111,17 +150,17 @@ func getDefaultTimeout(config *config.Config, destType string) func() time.Durat
 		defaultValueInTimescaleUnits := int64(120)
 		timeScale := time.Second
 		if config.IsSet("FileManager." + destType + "." + key) {
-			return config.GetDuration("FileManager."+destType+"."+key, defaultValueInTimescaleUnits, timeScale)
+			return config.GetDurationVar(defaultValueInTimescaleUnits, timeScale, "FileManager."+destType+"."+key)
 		}
 		if config.IsSet("FileManager." + key) {
-			return config.GetDuration("FileManager."+key, defaultValueInTimescaleUnits, timeScale)
+			return config.GetDurationVar(defaultValueInTimescaleUnits, timeScale, "FileManager."+key)
 		}
-		return func() time.Duration { // legacy keys used in rudder-server
+		return func() time.Duration { // legacy keys used in khulnasoft-server
 			destOverrideFound := config.IsSet("BatchRouter." + destType + "." + key)
 			if destOverrideFound {
-				return config.GetDuration("BatchRouter."+destType+"."+key, defaultValueInTimescaleUnits, timeScale)
+				return config.GetDurationVar(defaultValueInTimescaleUnits, timeScale, "BatchRouter."+destType+"."+key)
 			} else {
-				return config.GetDuration("BatchRouter."+key, defaultValueInTimescaleUnits, timeScale)
+				return config.GetDurationVar(defaultValueInTimescaleUnits, timeScale, "BatchRouter."+key)
 			}
 		}()
 	}

@@ -1,36 +1,34 @@
 package filemanager
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"testing"
 
+	"github.com/fsouza/fake-gcs-server/fakestorage"
 	"github.com/stretchr/testify/require"
 
 	"github.com/khulnasoft/go-kit/config"
+	"github.com/khulnasoft/go-kit/googleutil"
 	"github.com/khulnasoft/go-kit/logger"
 	"github.com/khulnasoft/go-kit/testhelper"
-
-	"github.com/fsouza/fake-gcs-server/fakestorage"
 )
 
-func TestGCSManagerOpts(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func TestGCSManager(t *testing.T) {
+	ctx := t.Context()
 
-	// testcases:
+	// testcases:Add commentMore actions
 	tcs := []struct {
-		name                string
-		gcsUploadIfNotExist bool
+		name             string
+		uploadIfNotExist bool
 	}{
 		{
-			name:                "without UploadIfNotExist",
-			gcsUploadIfNotExist: true,
+			name:             "without UploadIfNotExist",
+			uploadIfNotExist: true,
 		},
 		{
-			name:                "with UploadIfNotExist",
-			gcsUploadIfNotExist: false,
+			name:             "with UploadIfNotExist",
+			uploadIfNotExist: false,
 		},
 	}
 
@@ -42,11 +40,9 @@ func TestGCSManagerOpts(t *testing.T) {
 			server, err := fakestorage.NewServerWithOptions(fakestorage.Options{
 				InitialObjects: []fakestorage.Object{
 					{
-						ObjectAttrs: fakestorage.ObjectAttrs{
-							BucketName: "test-bucket",
-							Name:       "test-prefix/testFile",
-						},
-						Content: []byte("inside the file"),
+						BucketName: "test-bucket",
+						Name:       "test-prefix/testFile",
+						Content:    []byte("inside the file"),
 					},
 				},
 				Scheme: "http",
@@ -55,23 +51,25 @@ func TestGCSManagerOpts(t *testing.T) {
 			})
 			require.NoError(t, err)
 			defer server.Stop()
+			t.Setenv("STORAGE_EMULATOR_HOST", server.URL())
+			t.Setenv("RSERVER_WORKLOAD_IDENTITY_TYPE", "GKE")
 
 			gcsURL := fmt.Sprintf("%s/storage/v1/", server.URL())
 			t.Log("GCS URL:", gcsURL)
 
-			conf := map[string]interface{}{
-				"bucketName": "test-bucket",
-				"prefix":     "test-prefix",
-				"endPoint":   gcsURL,
-				"disableSSL": true,
-				"jsonReads":  true,
+			conf := map[string]any{
+				"bucketName":       "test-bucket",
+				"prefix":           "test-prefix",
+				"endPoint":         gcsURL,
+				"disableSSL":       true,
+				"jsonReads":        true,
+				"uploadIfNotExist": tc.uploadIfNotExist,
 			}
 			m, err := New(&Settings{
-				Provider:            "GCS",
-				Config:              conf,
-				Logger:              logger.NOP,
-				Conf:                config.New(),
-				GCSUploadIfNotExist: tc.gcsUploadIfNotExist,
+				Provider: "GCS",
+				Config:   conf,
+				Logger:   logger.NOP,
+				Conf:     config.New(),
 			})
 			require.NoError(t, err)
 
@@ -81,10 +79,10 @@ func TestGCSManagerOpts(t *testing.T) {
 
 			t.Log("pre-existing file")
 			uploadedFile, err := m.Upload(ctx, f)
-			if tc.gcsUploadIfNotExist {
-				require.Equal(t, UploadedFile{}, uploadedFile)
+			if tc.uploadIfNotExist {
 				require.ErrorIs(t, err, ErrPreConditionFailed)
 			} else {
+				require.Equal(t, "test-prefix/testFile", uploadedFile.ObjectName)
 				require.NoError(t, err)
 			}
 
@@ -98,4 +96,36 @@ func TestGCSManagerOpts(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A BigQuery destination stages load files through this manager with the same destination config,
+// so workload identity federation must be honoured here too, without falling back to the credentials field.
+func TestGCSManagerWorkloadIdentityFederation(t *testing.T) {
+	fm, err := New(&Settings{Provider: "GCS", Logger: logger.NOP, Conf: config.New(), Config: map[string]any{
+		"bucketName":                           "test-bucket",
+		"authMethod":                           "workloadIdentityFederation",
+		"workloadIdentityProjectNumber":        "799415897419",
+		"workloadIdentityPoolId":               "wif-pool",
+		"workloadIdentityProviderId":           "khulnasoft-aws",
+		"workloadIdentityTargetServiceAccount": "khulnasoft-bq@acme.iam.gserviceaccount.com",
+		"workspaceID":                          "30bK6N9S6Ca7C0SGITpgVsmRlIs",
+		"workloadIdentityAWSRegion":            "us-east-1",
+		"credentials":                          "", // must not be needed
+	}})
+	require.NoError(t, err)
+	m, ok := fm.(*GcsManager)
+	require.True(t, ok)
+	require.Equal(t, googleutil.AWSFederationConfig{
+		ProjectNumber:        "799415897419",
+		PoolID:               "wif-pool",
+		ProviderID:           "khulnasoft-aws",
+		TargetServiceAccount: "khulnasoft-bq@acme.iam.gserviceaccount.com",
+		WorkspaceID:          "30bK6N9S6Ca7C0SGITpgVsmRlIs",
+		Region:               "us-east-1",
+	}, m.config.WorkloadIdentity)
+
+	// empty credentials would fail as a service account key; the federation path never reads them.
+	// AWS credentials resolve lazily on the first request, so building the client succeeds.
+	_, err = m.getClient(t.Context())
+	require.NoError(t, err)
 }
