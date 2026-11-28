@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/minio/minio-go/v7"
@@ -12,7 +14,9 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
+	"github.com/khulnasoft/go-kit/config"
 	"github.com/khulnasoft/go-kit/filemanager"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/clickhouse"
 )
 
 func TestMinioResource(t *testing.T) {
@@ -24,8 +28,13 @@ func TestMinioResource(t *testing.T) {
 
 	minioResource, err := Setup(pool, t)
 	require.NoError(t, err)
+	require.Empty(t, minioResource.NetworkEndpoint, "the default bridge has no name resolution")
+	container, err := pool.Client.InspectContainer(minioResource.ContainerName)
+	require.NoError(t, err)
+	require.Equal(t, minioResource.ContainerName, container.Config.Hostname)
 
-	_, err = minioResource.Client.FPutObject(context.Background(),
+	_, err = minioResource.Client.FPutObject(
+		context.Background(),
 		minioResource.BucketName, prefix+"/"+objectName, "testdata/minio.object", minio.PutObjectOptions{},
 	)
 	require.NoError(t, err)
@@ -35,6 +44,7 @@ func TestMinioResource(t *testing.T) {
 		fm, err := filemanager.New(&filemanager.Settings{
 			Provider: "MINIO",
 			Config:   c,
+			Conf:     config.New(),
 		})
 		require.NoError(t, err)
 
@@ -45,9 +55,11 @@ func TestMinioResource(t *testing.T) {
 	})
 
 	t.Run("can use a s3 filemanager", func(t *testing.T) {
+		c["endPoint"] = "http://" + c["endPoint"].(string)
 		fm, err := filemanager.New(&filemanager.Settings{
 			Provider: "S3",
 			Config:   c,
+			Conf:     config.New(),
 		})
 		require.NoError(t, err)
 
@@ -58,6 +70,35 @@ func TestMinioResource(t *testing.T) {
 	})
 }
 
+func TestNetworkEndpoint(t *testing.T) {
+	t.Parallel()
+	pool, err := dockertest.NewPool("")
+	require.NoError(t, err)
+	network, err := pool.CreateNetwork("minio-test-" + filepath.Base(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.RemoveNetwork(network)) })
+
+	minioResource, err := Setup(pool, t, WithNetwork(network.Network))
+	require.NoError(t, err)
+	require.Equal(t, minioResource.ContainerName+":9000", minioResource.NetworkEndpoint)
+	_, err = minioResource.Client.PutObject(
+		context.Background(),
+		minioResource.BucketName, "numbers.csv", bytes.NewBufferString("1\n2\n3\n"), -1, minio.PutObjectOptions{},
+	)
+	require.NoError(t, err)
+
+	clickhouseResource, err := clickhouse.Setup(pool, t, clickhouse.WithNetwork(network.Network))
+	require.NoError(t, err)
+	var sum uint64
+	err = clickhouseResource.DB.QueryRow(
+		"SELECT sum(n) FROM s3(?, ?, ?, 'CSV', 'n UInt64')",
+		fmt.Sprintf("http://%s/%s/numbers.csv", minioResource.NetworkEndpoint, minioResource.BucketName),
+		minioResource.AccessKeyID, minioResource.AccessKeySecret,
+	).Scan(&sum)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, sum)
+}
+
 func TestMinioContents(t *testing.T) {
 	pool, err := dockertest.NewPool("")
 	require.NoError(t, err)
@@ -65,7 +106,8 @@ func TestMinioContents(t *testing.T) {
 	minioResource, err := Setup(pool, t)
 	require.NoError(t, err)
 
-	uploadInfo, err := minioResource.Client.PutObject(context.Background(),
+	uploadInfo, err := minioResource.Client.PutObject(
+		context.Background(),
 		minioResource.BucketName, "test-bucket/hello.txt", bytes.NewBufferString("hello"), -1, minio.PutObjectOptions{},
 	)
 	require.NoError(t, err)
@@ -78,13 +120,15 @@ func TestMinioContents(t *testing.T) {
 	err = gz.Close()
 	require.NoError(t, err)
 
-	uploadInfo, err = minioResource.Client.PutObject(context.Background(),
+	uploadInfo, err = minioResource.Client.PutObject(
+		context.Background(),
 		minioResource.BucketName, "test-bucket/hello.txt.gz", &b, -1, minio.PutObjectOptions{},
 	)
 	require.NoError(t, err)
 	etag2 := uploadInfo.ETag
 
-	uploadInfo, err = minioResource.Client.PutObject(context.Background(),
+	uploadInfo, err = minioResource.Client.PutObject(
+		context.Background(),
 		minioResource.BucketName, "test-bucket/empty", bytes.NewBuffer([]byte{}), -1, minio.PutObjectOptions{},
 	)
 	require.NoError(t, err)

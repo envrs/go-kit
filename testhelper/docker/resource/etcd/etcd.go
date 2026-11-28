@@ -6,11 +6,11 @@ import (
 	"time"
 
 	"github.com/ory/dockertest/v3"
-	"github.com/ory/dockertest/v3/docker"
 	etcd "go.etcd.io/etcd/client/v3"
 
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/internal"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/registry"
 )
 
 type Resource struct {
@@ -18,18 +18,6 @@ type Resource struct {
 	Hosts  []string
 	// HostsInNetwork is the list of ETCD hosts accessible from the provided Docker network (if any).
 	HostsInNetwork []string
-}
-
-type config struct {
-	network *docker.Network
-}
-
-type Option func(*config)
-
-func WithNetwork(network *docker.Network) Option {
-	return func(c *config) {
-		c.network = network
-	}
 }
 
 func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resource, error) {
@@ -43,13 +31,14 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 		networkID = c.network.ID
 	}
 	container, err := pool.RunWithOptions(&dockertest.RunOptions{
-		Repository: "bitnami/etcd",
+		Repository: registry.ImagePath("bitnamilegacy/etcd"),
 		Tag:        "3.5",
 		NetworkID:  networkID,
 		Env: []string{
 			"ALLOW_NONE_AUTHENTICATION=yes",
 		},
-		PortBindings: internal.IPv4PortBindings([]string{"2379"}),
+		PortBindings: internal.IPv4PortBindings([]string{"2379"}, internal.WithBindIP(c.bindIP)),
+		Auth:         registry.AuthConfiguration(),
 	}, internal.DefaultHostConfig)
 	cln.Cleanup(func() {
 		if err := pool.Purge(container); err != nil {
@@ -75,7 +64,7 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 	}
 
 	err = pool.Retry(func() (err error) {
-		_, err = etcdClient.Cluster.MemberList(context.Background())
+		_, err = etcdClient.MemberList(context.Background())
 
 		return err
 	})
@@ -89,6 +78,11 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 			"http://" + container.GetIPInNetwork(&dockertest.Network{Network: c.network}) + ":2379",
 		}
 	}
+	cln.Cleanup(func() {
+		if err := etcdClient.Close(); err != nil {
+			cln.Log(fmt.Errorf("could not close ETCD client: %v", err))
+		}
+	})
 
 	return &Resource{
 		Client:         etcdClient,

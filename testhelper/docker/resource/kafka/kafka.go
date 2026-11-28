@@ -1,21 +1,28 @@
 package kafka
 
 import (
+	"crypto/tls"
 	_ "encoding/json"
 	"fmt"
-	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
 	"github.com/ory/dockertest/v3"
 	dc "github.com/ory/dockertest/v3/docker"
+	"github.com/samber/lo"
+	kafkago "github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl"
+	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/segmentio/kafka-go/sasl/scram"
 	"golang.org/x/sync/errgroup"
 
 	kithelper "github.com/khulnasoft/go-kit/testhelper"
 	"github.com/khulnasoft/go-kit/testhelper/docker"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/internal"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/registry"
 )
 
 type scramHashGenerator uint8
@@ -132,7 +139,6 @@ type Resource struct {
 func (k *Resource) Destroy() error {
 	g := errgroup.Group{}
 	for i := range k.containers {
-		i := i
 		g.Go(func() error {
 			return k.pool.Purge(k.containers[i])
 		})
@@ -161,16 +167,17 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 	if err != nil {
 		return nil, err
 	}
-	zookeeperPort := fmt.Sprintf("%d/tcp", zookeeperPortInt)
+	zookeeperPort := strconv.Itoa(zookeeperPortInt)
 	zookeeperContainer, err := pool.RunWithOptions(&dockertest.RunOptions{
-		Repository: "bitnami/zookeeper",
+		Repository: registry.ImagePath("bitnamilegacy/zookeeper"),
 		Tag:        "3.9-debian-11",
 		NetworkID:  network.ID,
 		Hostname:   "zookeeper",
 		PortBindings: map[dc.Port][]dc.PortBinding{
-			"2181/tcp": {{HostIP: "zookeeper", HostPort: zookeeperPort}},
+			"2181/tcp": {{HostIP: internal.BindHostIP, HostPort: zookeeperPort}},
 		},
-		Env: []string{"ALLOW_ANONYMOUS_LOGIN=yes"},
+		Auth: registry.AuthConfiguration(),
+		Env:  []string{"ALLOW_ANONYMOUS_LOGIN=yes"},
 	}, internal.DefaultHostConfig)
 	cln.Cleanup(func() {
 		if err := pool.Purge(zookeeperContainer); err != nil {
@@ -191,20 +198,20 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 
 	var schemaRegistryURL string
 	if c.useSchemaRegistry {
-		bootstrapServers := ""
-		for i := uint(1); i <= c.brokers; i++ {
-			bootstrapServers += fmt.Sprintf("PLAINTEXT://kafka%d:9090,", i)
-		}
+		bootstrapServers := strings.Join(lo.Times(int(c.brokers), func(i int) string {
+			return fmt.Sprintf("PLAINTEXT://kafka%d:9090", i+1)
+		}), ",")
 		src, err := pool.RunWithOptions(&dockertest.RunOptions{
-			Repository:   "bitnami/schema-registry",
+			Repository:   registry.ImagePath("bitnamilegacy/schema-registry"),
 			Tag:          "7.5-debian-11",
 			NetworkID:    network.ID,
 			Hostname:     "schemaregistry",
 			ExposedPorts: []string{"8081/tcp"},
 			PortBindings: internal.IPv4PortBindings([]string{"8081"}),
+			Auth:         registry.AuthConfiguration(),
 			Env: []string{
 				"SCHEMA_REGISTRY_DEBUG=true",
-				"SCHEMA_REGISTRY_KAFKA_BROKERS=" + bootstrapServers[:len(bootstrapServers)-1],
+				"SCHEMA_REGISTRY_KAFKA_BROKERS=" + bootstrapServers,
 				"SCHEMA_REGISTRY_ADVERTISED_HOSTNAME=schemaregistry",
 				"SCHEMA_REGISTRY_CLIENT_AUTHENTICATION=NONE",
 			},
@@ -264,17 +271,20 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 
 		switch c.saslConfig.hashType {
 		case scramPlainText:
-			envVariables = append(envVariables,
+			envVariables = append(
+				envVariables,
 				"KAFKA_CFG_SASL_ENABLED_MECHANISMS=PLAIN",
 				"KAFKA_CFG_SASL_MECHANISM_INTER_BROKER_PROTOCOL=PLAIN",
 			)
 		case scramSHA256:
-			envVariables = append(envVariables,
+			envVariables = append(
+				envVariables,
 				"KAFKA_CFG_SASL_ENABLED_MECHANISMS=SCRAM-SHA-256",
 				"KAFKA_CFG_SASL_MECHANISM_INTER_BROKER_PROTOCOL=SCRAM-SHA-256",
 			)
 		case scramSHA512:
-			envVariables = append(envVariables,
+			envVariables = append(
+				envVariables,
 				"KAFKA_CFG_SASL_ENABLED_MECHANISMS=SCRAM-SHA-512",
 				"KAFKA_CFG_SASL_MECHANISM_INTER_BROKER_PROTOCOL=SCRAM-SHA-512",
 			)
@@ -282,7 +292,8 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 			return nil, fmt.Errorf("scram algorithm out of the known domain")
 		}
 
-		envVariables = append(envVariables,
+		envVariables = append(
+			envVariables,
 			"KAFKA_CLIENT_USERS="+users[:len(users)-1],             // removing trailing comma
 			"KAFKA_CLIENT_PASSWORDS="+passwords[:len(passwords)-1], // removing trailing comma
 			"KAFKA_INTER_BROKER_USER="+c.saslConfig.BrokerUser.Username,
@@ -295,7 +306,8 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 			"KAFKA_ZOOKEEPER_TLS_VERIFY_HOSTNAME=false",
 		)
 	} else {
-		envVariables = append(envVariables,
+		envVariables = append(
+			envVariables,
 			"KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,CLIENT:PLAINTEXT",
 		)
 	}
@@ -330,7 +342,7 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 			))
 		}
 		containers[i], err = pool.RunWithOptions(&dockertest.RunOptions{
-			Repository:   "bitnami/kafka",
+			Repository:   registry.ImagePath("bitnamilegacy/kafka"),
 			Tag:          "3.6.0",
 			NetworkID:    network.ID,
 			Hostname:     hostname,
@@ -341,6 +353,7 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 					HostPort: strconv.Itoa(localhostPortInt),
 				}},
 			},
+			Auth:   registry.AuthConfiguration(),
 			Mounts: mounts,
 			Env:    nodeEnvVars,
 		}, internal.DefaultHostConfig)
@@ -360,25 +373,71 @@ func Setup(pool *dockertest.Pool, cln resource.Cleaner, opts ...Option) (*Resour
 		pool:              pool,
 		containers:        containers,
 	}
-	for i := 0; i < len(containers); i++ {
+	for i := range containers {
 		if containers[i].GetBoundIP(kafkaClientPort+"/tcp") == "" {
 			return nil, fmt.Errorf("could not find kafka broker port")
 		}
 		res.Brokers = append(res.Brokers, containers[i].GetBoundIP(kafkaClientPort+"/tcp")+":"+containers[i].GetPort(kafkaClientPort+"/tcp"))
 	}
-	err = pool.Retry(func() error {
-		conn, err := net.DialTimeout("tcp", res.Brokers[0], time.Second)
-		if err != nil {
-			return err
-		}
-
-		return conn.Close()
-	})
-	if err != nil {
+	if err := waitForBrokers(pool, res.Brokers[0], int(c.brokers), c.saslConfig); err != nil {
 		return nil, fmt.Errorf("could not connect to kafka: %w", err)
 	}
 
 	cln.Logf("Kafka brokers on %v", res.Brokers)
 
 	return res, nil
+}
+
+// waitForBrokers blocks until the broker at address answers a Metadata request that lists all the brokers of the cluster.
+// A successful TCP dial is not enough: the Docker port proxy accepts connections before Kafka listens, and Kafka accepts
+// connections before the broker has registered, answering Metadata with no brokers. A librdkafka consumer that starts
+// in that window can lose its group join Metadata request and stall until the next periodic metadata refresh (5 minutes
+// by default).
+// See https://github.com/confluentinc/librdkafka/issues/5647.
+func waitForBrokers(pool *dockertest.Pool, address string, brokers int, saslConfig *SASLConfig) error {
+	dialer := &kafkago.Dialer{Timeout: 5 * time.Second}
+	if saslConfig != nil {
+		mechanism, err := saslConfig.clientMechanism()
+		if err != nil {
+			return err
+		}
+		dialer.SASLMechanism = mechanism
+		dialer.TLS = &tls.Config{ // skipcq: GSC-G402
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		}
+	}
+	return pool.Retry(func() error {
+		conn, err := dialer.Dial("tcp", address)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		registered, err := conn.Brokers()
+		if err != nil {
+			return err
+		}
+		if len(registered) < brokers {
+			return fmt.Errorf("%d of %d brokers registered", len(registered), brokers)
+		}
+		return nil
+	})
+}
+
+// clientMechanism returns the SASL mechanism a client uses to authenticate as the first configured user.
+func (c *SASLConfig) clientMechanism() (sasl.Mechanism, error) {
+	user := c.Users[0]
+	switch c.hashType {
+	case scramPlainText:
+		return plain.Mechanism{Username: user.Username, Password: user.Password}, nil
+	case scramSHA256:
+		return scram.Mechanism(scram.SHA256, user.Username, user.Password)
+	case scramSHA512:
+		return scram.Mechanism(scram.SHA512, user.Username, user.Password)
+	default:
+		return nil, fmt.Errorf("scram algorithm out of the known domain")
+	}
 }

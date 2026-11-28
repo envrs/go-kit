@@ -5,20 +5,21 @@ import (
 	"database/sql"
 	_ "encoding/json"
 	"fmt"
+	"strings"
 
 	_ "github.com/lib/pq"
 	"github.com/ory/dockertest/v3"
 	"github.com/ory/dockertest/v3/docker"
-	dc "github.com/ory/dockertest/v3/docker"
 
 	"github.com/khulnasoft/go-kit/bytesize"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/internal"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/registry"
 )
 
 const (
 	postgresDefaultDB       = "jobsdb"
-	postgresDefaultUser     = "rudder"
+	postgresDefaultUser     = "khulnasoft"
 	postgresDefaultPassword = "password"
 )
 
@@ -37,7 +38,7 @@ type Resource struct {
 
 func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*Resource, error) {
 	c := &Config{
-		Tag:     "15-alpine",
+		Tag:     "17-alpine",
 		ShmSize: 128 * bytesize.MB,
 	}
 	for _, opt := range opts {
@@ -50,7 +51,7 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*R
 	}
 	// pulls an image, creates a container based on it and runs it
 	postgresContainer, err := pool.RunWithOptions(&dockertest.RunOptions{
-		Repository: "postgres",
+		Repository: registry.ImagePath("postgres"),
 		Tag:        c.Tag,
 		NetworkID:  c.NetworkID,
 		Env: []string{
@@ -59,8 +60,9 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*R
 			"POSTGRES_USER=" + postgresDefaultUser,
 		},
 		Cmd:          cmd,
+		Auth:         registry.AuthConfiguration(),
 		PortBindings: internal.IPv4PortBindings([]string{"5432"}, internal.WithBindIP(c.BindIP)),
-	}, func(hc *dc.HostConfig) {
+	}, func(hc *docker.HostConfig) {
 		hc.ShmSize = c.ShmSize
 		hc.OOMKillDisable = c.OOMKillDisable
 		hc.Memory = c.Memory
@@ -82,7 +84,7 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*R
 					OutputStream: b,
 					ErrorStream:  b,
 				}); err != nil {
-					_, _ = b.Write([]byte(fmt.Sprintf("could not get logs: %s", err)))
+					_, _ = fmt.Fprintf(b, "could not get logs: %s", err)
 				}
 				d.Log(fmt.Sprintf("%q postgres container logs:\n%s", c.Container.Name, b.String()))
 			}
@@ -148,7 +150,7 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*R
 		Password:      postgresDefaultPassword,
 		Host:          postgresContainer.GetBoundIP("5432/tcp"),
 		Port:          postgresContainer.GetPort("5432/tcp"),
-		ContainerName: postgresContainer.Container.Name,
+		ContainerName: strings.TrimPrefix(postgresContainer.Container.Name, "/"),
 		ContainerID:   postgresContainer.Container.ID,
 	}, nil
 }
