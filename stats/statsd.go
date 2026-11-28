@@ -8,9 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v5"
 	"go.opentelemetry.io/otel/trace"
 	"gopkg.in/alexcesaro/statsd.v2"
+
+	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
 
 	"github.com/khulnasoft/go-kit/logger"
 )
@@ -41,7 +43,7 @@ func (s *statsdStats) Start(ctx context.Context, goFactory GoRoutineFactory) err
 	var err error
 	s.state.client.statsd, err = statsd.New(s.state.conn, s.statsdConfig.statsdTagsFormat(), s.statsdConfig.statsdDefaultTags())
 	if err == nil {
-		s.logger.Info("StatsD client setup succeeded.")
+		s.logger.Infon("StatsD client setup succeeded.")
 		s.state.clientsLock.Lock()
 		s.state.connEstablished = true
 		s.state.clientsLock.Unlock()
@@ -49,7 +51,7 @@ func (s *statsdStats) Start(ctx context.Context, goFactory GoRoutineFactory) err
 
 	goFactory.Go(func() {
 		if err != nil {
-			s.logger.Info("retrying StatsD client creation in the background...")
+			s.logger.Infon("retrying StatsD client creation in the background...")
 			var c *statsd.Client
 			c, err = s.getNewStatsdClientWithExpoBackoff(
 				ctx,
@@ -59,7 +61,7 @@ func (s *statsdStats) Start(ctx context.Context, goFactory GoRoutineFactory) err
 			)
 			if err != nil {
 				s.config.enabled.Store(false)
-				s.logger.Errorf("error while creating new StatsD client, giving up: %v", err)
+				s.logger.Errorn("error while creating new StatsD client, giving up", obskit.Error(err))
 			} else {
 				s.state.clientsLock.Lock()
 				s.state.client.statsd = c
@@ -75,7 +77,7 @@ func (s *statsdStats) Start(ctx context.Context, goFactory GoRoutineFactory) err
 					client.statsdMu.Unlock()
 				}
 
-				s.logger.Info("StatsD client setup succeeded.")
+				s.logger.Infon("StatsD client setup succeeded.")
 				s.state.connEstablished = true
 				s.state.pendingClients = nil
 				s.state.clientsLock.Unlock()
@@ -86,7 +88,11 @@ func (s *statsdStats) Start(ctx context.Context, goFactory GoRoutineFactory) err
 		}
 	})
 
-	s.logger.Infof("Stats started successfully in mode %q with address %q", "StatsD", s.statsdConfig.statsdServerURL)
+	s.logger.Infon(
+		"Stats started successfully",
+		logger.NewStringField("mode", "StatsD"),
+		logger.NewStringField("url", s.statsdConfig.statsdServerURL),
+	)
 
 	return nil
 }
@@ -95,22 +101,14 @@ func (s *statsdStats) Start(ctx context.Context, goFactory GoRoutineFactory) err
 func (s *statsdStats) NewTracer(_ string) Tracer { return &tracer{tracer: s.tracer} }
 
 func (s *statsdStats) getNewStatsdClientWithExpoBackoff(ctx context.Context, opts ...statsd.Option) (*statsd.Client, error) {
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxInterval = time.Minute
-	bo.MaxElapsedTime = 0
-	boCtx := backoff.WithContext(bo, ctx)
-	var err error
-	var c *statsd.Client
-	op := func() error {
-		c, err = statsd.New(opts...)
+	op := func() (*statsd.Client, error) {
+		c, err := statsd.New(opts...)
 		if err != nil {
-			s.logger.Errorf("error while creating new StatsD client: %v", err)
+			s.logger.Errorn("error while creating new StatsD client", obskit.Error(err))
 		}
-		return err
+		return c, err
 	}
-
-	err = backoff.Retry(op, boCtx)
-	return c, err
+	return backoff.Retry(ctx, op, backoff.WithMaxElapsedTime(0))
 }
 
 func (s *statsdStats) collectPeriodicStats(goFactory GoRoutineFactory) {
@@ -195,7 +193,11 @@ func (s *statsdStats) internalNewTaggedStat(name, statType string, tags Tags, sa
 	newTags := make(Tags)
 	for k, v := range tags {
 		if strings.Trim(k, " ") == "" {
-			s.logger.Warnf("removing empty tag key with value %q for measurement %q", v, name)
+			s.logger.Warnn(
+				"removing empty tag key",
+				logger.NewStringField("value", v),
+				logger.NewStringField("measurement", name),
+			)
 			continue
 		}
 		if _, ok := s.config.excludedTags[k]; ok {
@@ -246,14 +248,14 @@ func (s *statsdStats) newStatsdMeasurement(name, statType string, client *statsd
 		byteArr := make([]byte, 2048)
 		n := runtime.Stack(byteArr, false)
 		stackTrace := string(byteArr[:n])
-		s.logger.Warnf("detected missing stat measurement name, using 'novalue':\n%v", stackTrace)
+		s.logger.Warnn("detected missing stat measurement name, using 'novalue'", logger.NewStringField("stacktrace", stackTrace))
 		name = "novalue"
 	}
 	baseMeasurement := &statsdMeasurement{
-		enabled:            s.config.enabled.Load(),
-		name:               name,
-		client:             client,
-		genericMeasurement: genericMeasurement{statType: statType},
+		enabled:  s.config.enabled.Load(),
+		name:     name,
+		client:   client,
+		statType: statType,
 	}
 	switch statType {
 	case CountType:
@@ -275,6 +277,8 @@ type statsdConfig struct {
 	samplingRate        float32
 	instanceName        string
 	namespaceIdentifier string
+	serviceName         string
+	serviceVersion      string
 }
 
 // statsdDefaultTags returns the default tags to use for statsd
@@ -285,6 +289,12 @@ func (c *statsdConfig) statsdDefaultTags() statsd.Option {
 	}
 	if c.namespaceIdentifier != "" {
 		tags = append(tags, "namespace", c.namespaceIdentifier)
+	}
+	if c.serviceName != "" {
+		tags = append(tags, "service_name", c.serviceName)
+	}
+	if c.serviceVersion != "" {
+		tags = append(tags, "service_version", c.serviceVersion)
 	}
 	return statsd.Tags(tags...)
 }

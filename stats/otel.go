@@ -18,8 +18,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	noopMetric "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
+
+	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
 
 	"github.com/khulnasoft/go-kit/logger"
 	"github.com/khulnasoft/go-kit/stats/internal/otel"
@@ -44,7 +46,7 @@ type otelStats struct {
 	noopMeter    metric.Meter
 	counters     map[string]metric.Int64Counter
 	countersMu   sync.Mutex
-	gauges       map[string]*otelGauge
+	gauges       map[measurementCacheKey]*otelGauge
 	gaugesMu     sync.Mutex
 	timers       map[string]metric.Float64Histogram
 	timersMu     sync.Mutex
@@ -64,6 +66,7 @@ type otelStats struct {
 	prometheusGatherer         prometheus.Gatherer
 }
 
+// OtelVersion returns the version of the OpenTelemetry SDK in use.
 func OtelVersion() string {
 	return ootel.Version()
 }
@@ -100,10 +103,11 @@ func (s *otelStats) Start(ctx context.Context, goFactory GoRoutineFactory) error
 		if s.otelConfig.withTracingSyncer {
 			tpOpts = append(tpOpts, otel.WithTracingSyncer())
 		}
-		if s.otelConfig.withZipkin {
-			tpOpts = append(tpOpts, otel.WithZipkin())
+		if s.otelConfig.withOTLPHTTP {
+			tpOpts = append(tpOpts, otel.WithOTLPHTTP())
 		}
-		options = append(options,
+		options = append(
+			options,
 			otel.WithTracerProvider(s.otelConfig.tracesEndpoint, tpOpts...),
 			otel.WithTextMapPropagator(
 				propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}),
@@ -114,24 +118,52 @@ func (s *otelStats) Start(ctx context.Context, goFactory GoRoutineFactory) error
 	meterProviderOptions := []otel.MeterProviderOption{
 		otel.WithMeterProviderExportsInterval(s.otelConfig.metricsExportInterval),
 	}
-	if len(s.config.defaultHistogramBuckets) > 0 {
-		meterProviderOptions = append(meterProviderOptions,
+
+	// Configure default histogram aggregation (exponential takes precedence over explicit buckets)
+	if s.config.useExponentialHistogram {
+		meterProviderOptions = append(
+			meterProviderOptions,
+			otel.WithDefaultExponentialHistogram(
+				s.config.exponentialHistogramMaxSize, s.config.exponentialHistogramMaxScale,
+			),
+		)
+	} else if len(s.config.defaultHistogramBuckets) > 0 {
+		meterProviderOptions = append(
+			meterProviderOptions,
 			otel.WithDefaultHistogramBucketBoundaries(s.config.defaultHistogramBuckets),
 		)
 	}
-	if len(s.config.histogramBuckets) > 0 {
-		for histogramName, buckets := range s.config.histogramBuckets {
-			meterProviderOptions = append(meterProviderOptions,
-				otel.WithHistogramBucketBoundaries(histogramName, defaultMeterName, buckets),
+
+	// Configure per-histogram aggregation (exponential histograms are configured first, then explicit buckets)
+	if len(s.config.exponentialHistograms) > 0 {
+		for histogramName, maxSize := range s.config.exponentialHistograms {
+			meterProviderOptions = append(
+				meterProviderOptions,
+				otel.WithExponentialHistogram(
+					histogramName, defaultMeterName, maxSize, s.config.exponentialHistogramMaxScale,
+				),
 			)
 		}
 	}
+	if len(s.config.histogramBuckets) > 0 {
+		for histogramName, buckets := range s.config.histogramBuckets {
+			// Only apply explicit bucket config if not already configured as exponential
+			if _, isExponential := s.config.exponentialHistograms[histogramName]; !isExponential {
+				meterProviderOptions = append(
+					meterProviderOptions,
+					otel.WithHistogramBucketBoundaries(histogramName, defaultMeterName, buckets),
+				)
+			}
+		}
+	}
 	if s.otelConfig.metricsEndpoint != "" {
-		options = append(options, otel.WithMeterProvider(append(meterProviderOptions,
+		options = append(options, otel.WithMeterProvider(append(
+			meterProviderOptions,
 			otel.WithGRPCMeterProvider(s.otelConfig.metricsEndpoint),
 		)...))
 	} else if s.otelConfig.enablePrometheusExporter {
-		options = append(options, otel.WithMeterProvider(append(meterProviderOptions,
+		options = append(options, otel.WithMeterProvider(append(
+			meterProviderOptions,
 			otel.WithPrometheusExporter(s.prometheusRegisterer),
 		)...))
 	}
@@ -165,7 +197,7 @@ func (s *otelStats) Start(ctx context.Context, goFactory GoRoutineFactory) error
 		goFactory.Go(func() {
 			defer close(s.httpServerShutdownComplete)
 			if err := s.httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				s.logger.Fatalf("Prometheus exporter failed: %v", err)
+				s.logger.Fataln("Prometheus exporter failed", obskit.Error(err))
 			}
 		})
 	}
@@ -202,10 +234,12 @@ func (s *otelStats) Start(ctx context.Context, goFactory GoRoutineFactory) error
 	}
 
 	if s.otelConfig.enablePrometheusExporter {
-		s.logger.Infof("Stats started in Prometheus mode on :%d", s.otelConfig.prometheusMetricsPort)
+		s.logger.Infon("Stats started in Prometheus mode", logger.NewIntField("port", int64(s.otelConfig.prometheusMetricsPort)))
 	} else {
-		s.logger.Infof("Stats started in OpenTelemetry mode with metrics endpoint %q and traces endpoint %q",
-			s.otelConfig.metricsEndpoint, s.otelConfig.tracesEndpoint,
+		s.logger.Infon(
+			"Stats started in OpenTelemetry mode",
+			logger.NewStringField("metricsEndpoint", s.otelConfig.metricsEndpoint),
+			logger.NewStringField("tracesEndpoint", s.otelConfig.tracesEndpoint),
 		)
 	}
 
@@ -225,7 +259,7 @@ func (s *otelStats) Stop() {
 	defer cancel()
 
 	if err := s.otelManager.Shutdown(ctx); err != nil {
-		s.logger.Errorf("failed to shutdown open telemetry: %v", err)
+		s.logger.Errorn("failed to shutdown open telemetry", obskit.Error(err))
 	}
 
 	s.stopBackgroundCollection()
@@ -238,7 +272,7 @@ func (s *otelStats) Stop() {
 
 	if s.httpServer != nil && s.httpServerShutdownComplete != nil {
 		if err := s.httpServer.Shutdown(ctx); err != nil {
-			s.logger.Errorf("failed to shutdown prometheus exporter: %v", err)
+			s.logger.Errorn("failed to shutdown prometheus exporter", obskit.Error(err))
 		}
 		<-s.httpServerShutdownComplete
 	}
@@ -294,8 +328,8 @@ func (s *otelStats) NewSampledTaggedStat(name, statType string, tags Tags) (m Me
 
 func (*otelStats) getNoOpMeasurement(statType string) Measurement {
 	om := &otelMeasurement{
-		genericMeasurement: genericMeasurement{statType: statType},
-		disabled:           true,
+		statType: statType,
+		disabled: true,
 	}
 	switch statType {
 	case CountType:
@@ -315,19 +349,79 @@ func (s *otelStats) getMeasurement(name, statType string, tags Tags) Measurement
 		return s.getNoOpMeasurement(statType)
 	}
 
+	// canonicalMeasurementIdentity returns the canonical OTel attribute set so the gauge cache can key on
+	// the SDK's own attribute identity (instead of a lossy string from tags.String()) and every wrapper can
+	// record against a prebuilt attribute set.
+	name, attrs := s.canonicalMeasurementIdentity(name, tags)
+
+	switch statType {
+	case CountType:
+		instr := buildOTelInstrument(s.meter, s.noopMeter, name, &s.counters, &s.countersMu, s.logger)
+		return &otelCounter{counter: instr, otelMeasurement: newOTelMeasurement(statType, attrs)}
+	case GaugeType:
+		return s.getGauge(name, attrs)
+	case TimerType:
+		instr := buildOTelInstrument(s.meter, s.noopMeter, name, &s.timers, &s.timersMu, s.logger)
+		return &otelTimer{timer: instr, otelMeasurement: newOTelMeasurement(statType, attrs)}
+	case HistogramType:
+		instr := buildOTelInstrument(s.meter, s.noopMeter, name, &s.histograms, &s.histogramsMu, s.logger)
+		return &otelHistogram{histogram: instr, otelMeasurement: newOTelMeasurement(statType, attrs)}
+	default:
+		panic(fmt.Errorf("unsupported measurement type %s", statType))
+	}
+}
+
+// measurementCacheKey identifies a cached gauge by name + attribute identity. It uses attribute.Distinct
+// (a 64-bit hash of the attribute set), the map key the OTel SDK recommends. Keying on a uint64 keeps the
+// lookup cheap; the full attribute.Set is built either way (Distinct is just Set.Equivalent()), so this
+// only changes the per-lookup map cost, not the per-call set construction.
+//
+// A hash collision would merge two distinct series, but its probability is governed by the number of distinct series in
+// this process, not the call rate (~k^2/2^65); for our bounded cardinality it is < 1e-12.
+// If a caller ever needs an absolute guarantee against untrusted, unbounded tag values, key on
+// attribute.Set instead — its == compares the full attribute array — but note such tags would blow
+// up the (unbounded) cache long before they could collide.
+type measurementCacheKey struct {
+	name  string
+	attrs attribute.Distinct
+}
+
+func newOTelMeasurement(statType string, attrs attribute.Set) *otelMeasurement {
+	return &otelMeasurement{
+		statType: statType,
+		// Prebuild the attribute option once; it is reused on every record so the SDK never rebuilds the Set.
+		recordOption: metric.WithAttributeSet(attrs),
+	}
+}
+
+// canonicalMeasurementIdentity sanitises the name and tags and, in the same pass, builds the OTel
+// attribute set used both to record the measurement and to key its cache. Keying the cache on the
+// attribute set's identity (attribute.Distinct) keeps distinct series distinct — unlike the
+// export-oriented Tags.String(), whose ':'→'-' sanitisation is lossy and can merge "a:b" with "a-b".
+func (s *otelStats) canonicalMeasurementIdentity(name string, tags Tags) (string, attribute.Set) {
 	if strings.Trim(name, " ") == "" {
 		byteArr := make([]byte, 2048)
 		n := runtime.Stack(byteArr, false)
 		stackTrace := string(byteArr[:n])
-		s.logger.Warnf("detected missing stat measurement name, using 'novalue':\n%v", stackTrace)
+		s.logger.Warnn(
+			"detected missing stat measurement name, using 'novalue'",
+			logger.NewStringField("stacktrace", stackTrace),
+		)
 		name = "novalue"
 	}
 
 	// Clean up tags based on deployment type. No need to send workspace id tag for free tier customers.
-	newTags := make(Tags)
+	// Surviving tags are collected straight into attribute.KeyValues; attribute.NewSet sorts and
+	// de-duplicates them, so the resulting Set (and its Equivalent()) is a canonical, order-independent
+	// identity used both to record the measurement and to key its cache.
+	attrs := make([]attribute.KeyValue, 0, len(tags))
 	for k, v := range tags {
 		if strings.Trim(k, " ") == "" {
-			s.logger.Warnf("removing empty tag key with value %q for measurement %q", v, name)
+			s.logger.Warnn(
+				"removing empty tag key for measurement",
+				logger.NewStringField("value", v),
+				logger.NewStringField("measurement", name),
+			)
 			continue
 		}
 		if _, ok := s.config.excludedTags[k]; ok {
@@ -338,66 +432,50 @@ func (s *otelStats) getMeasurement(name, statType string, tags Tags) Measurement
 			continue
 		}
 		if _, ok := s.resourceAttrs[sanitizedKey]; ok {
-			s.logger.Warnf("removing tag %q for measurement %q since it is a resource attribute", k, name)
+			s.logger.Warnn(
+				"removing tag for measurement since it is a resource attribute",
+				logger.NewStringField("key", k),
+				logger.NewStringField("measurement", name),
+			)
 			continue
 		}
-		newTags[sanitizedKey] = v
+		attrs = append(attrs, attribute.String(sanitizedKey, v))
 	}
 
-	om := &otelMeasurement{
-		genericMeasurement: genericMeasurement{statType: statType},
-		attributes:         newTags.otelAttributes(),
-	}
-
-	switch statType {
-	case CountType:
-		instr := buildOTelInstrument(s.meter, s.noopMeter, name, s.counters, &s.countersMu, s.logger)
-		return &otelCounter{counter: instr, otelMeasurement: om}
-	case GaugeType:
-		return s.getGauge(name, om.attributes, newTags.String())
-	case TimerType:
-		instr := buildOTelInstrument(s.meter, s.noopMeter, name, s.timers, &s.timersMu, s.logger)
-		return &otelTimer{timer: instr, otelMeasurement: om}
-	case HistogramType:
-		instr := buildOTelInstrument(s.meter, s.noopMeter, name, s.histograms, &s.histogramsMu, s.logger)
-		return &otelHistogram{histogram: instr, otelMeasurement: om}
-	default:
-		panic(fmt.Errorf("unsupported measurement type %s", statType))
-	}
+	return name, attribute.NewSet(attrs...)
 }
 
-func (s *otelStats) getGauge(
-	name string, attributes []attribute.KeyValue, tagsKey string,
-) *otelGauge {
+func (s *otelStats) getGauge(name string, attrs attribute.Set) *otelGauge {
 	var (
 		ok     bool
 		og     *otelGauge
-		mapKey = name + "|" + tagsKey
+		mapKey = measurementCacheKey{name: name, attrs: attrs.Equivalent()}
 	)
 
 	s.gaugesMu.Lock()
 	defer s.gaugesMu.Unlock()
 
 	if s.gauges == nil {
-		s.gauges = make(map[string]*otelGauge)
+		s.gauges = make(map[measurementCacheKey]*otelGauge)
 	} else {
 		og, ok = s.gauges[mapKey]
 	}
 
 	if !ok {
-		og = &otelGauge{otelMeasurement: &otelMeasurement{
-			genericMeasurement: genericMeasurement{statType: GaugeType},
-			attributes:         attributes,
-		}}
+		og = &otelGauge{otelMeasurement: newOTelMeasurement(GaugeType, attrs)}
 
 		g, err := s.meter.Float64ObservableGauge(name)
 		if err != nil {
-			s.logger.Warnf("failed to create gauge %s: %v", name, err)
+			s.logger.Warnn(
+				"failed to create gauge",
+				logger.NewStringField("name", name),
+				obskit.Error(err),
+			)
 			g, _ = s.noopMeter.Float64ObservableGauge(name)
 		} else {
 			_, err = s.meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 				if value := og.getValue(); value != nil {
-					o.ObserveFloat64(g, cast.ToFloat64(value), metric.WithAttributes(attributes...))
+					o.ObserveFloat64(g, cast.ToFloat64(value), og.recordOption)
 				}
 				return nil
 			}, g)
@@ -414,7 +492,7 @@ func (s *otelStats) getGauge(
 
 func buildOTelInstrument[T any](
 	meter, noopMeter metric.Meter,
-	name string, m map[string]T, mu *sync.Mutex,
+	name string, m *map[string]T, mu *sync.Mutex,
 	l logger.Logger,
 ) T {
 	var (
@@ -424,16 +502,18 @@ func buildOTelInstrument[T any](
 
 	mu.Lock()
 	defer mu.Unlock()
-	if m == nil {
-		m = make(map[string]T)
+	// m is a pointer to the cache field so the lazy make and the write-back below reach the otelStats
+	// struct (a by-value map would only mutate a local copy, leaving the cache permanently nil).
+	if *m == nil {
+		*m = make(map[string]T)
 	} else {
-		instr, ok = m[name]
+		instr, ok = (*m)[name]
 	}
 
 	if !ok {
 		var err error
-		var value interface{}
-		switch any(m).(type) {
+		var value any
+		switch any(*m).(type) {
 		case map[string]metric.Int64Counter:
 			if value, err = meter.Int64Counter(name); err != nil {
 				value, _ = noopMeter.Int64Counter(name)
@@ -446,10 +526,15 @@ func buildOTelInstrument[T any](
 			panic(fmt.Errorf("unknown instrument type %T", instr))
 		}
 		if err != nil {
-			l.Warnf("failed to create instrument %T(%s): %v", instr, name, err)
+			l.Warnn(
+				"failed to create instrument",
+				logger.NewStringField("type", fmt.Sprintf("%T", instr)),
+				logger.NewStringField("name", name),
+				obskit.Error(err),
+			)
 		}
 		instr = value.(T)
-		m[name] = instr
+		(*m)[name] = instr
 	}
 
 	return instr
@@ -459,7 +544,7 @@ type otelStatsConfig struct {
 	tracesEndpoint           string
 	tracingSamplingRate      float64
 	withTracingSyncer        bool
-	withZipkin               bool
+	withOTLPHTTP             bool
 	metricsEndpoint          string
 	metricsExportInterval    time.Duration
 	enablePrometheusExporter bool
@@ -468,4 +553,6 @@ type otelStatsConfig struct {
 
 type prometheusLogger struct{ l logger.Logger }
 
-func (p *prometheusLogger) Println(v ...interface{}) { p.l.Error(v...) }
+func (p *prometheusLogger) Println(v ...any) {
+	p.l.Error(v...) //nolint:forbidigo
+}
