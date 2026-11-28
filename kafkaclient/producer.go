@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ type ProducerConfig struct {
 	ReadTimeout,
 	BatchTimeout time.Duration
 	BatchSize   int
+	BatchBytes  int64
 	Compression Compression
 	Logger      Logger
 	ErrorLogger Logger
@@ -58,7 +60,7 @@ type Producer struct {
 }
 
 // NewProducer instantiates a new producer. To use it asynchronously just do "go p.Publish(ctx, msgs)".
-func (c *Client) NewProducer(producerConf ProducerConfig) (p *Producer, err error) { // skipcq: CRT-P0003
+func (c *Client) NewProducer(producerConf ProducerConfig) (*Producer, error) { // skipcq: CRT-P0003
 	producerConf.defaults()
 
 	transport := &kafka.Transport{
@@ -71,19 +73,21 @@ func (c *Client) NewProducer(producerConf ProducerConfig) (p *Producer, err erro
 		transport.ClientID = c.config.ClientID
 	}
 	if c.config.TLS != nil {
+		var err error
 		transport.TLS, err = c.config.TLS.build()
 		if err != nil {
 			return nil, fmt.Errorf("could not build TLS configuration: %w", err)
 		}
 	}
 	if c.config.SASL != nil {
+		var err error
 		transport.SASL, err = c.config.SASL.build()
 		if err != nil {
 			return nil, fmt.Errorf("could not build SASL configuration: %w", err)
 		}
 	}
 
-	p = &Producer{
+	return &Producer{
 		config: producerConf,
 		writer: &kafka.Writer{
 			Addr:                   kafka.TCP(c.addresses...),
@@ -92,6 +96,7 @@ func (c *Client) NewProducer(producerConf ProducerConfig) (p *Producer, err erro
 			ReadTimeout:            producerConf.ReadTimeout,
 			BatchTimeout:           producerConf.BatchTimeout,
 			BatchSize:              producerConf.BatchSize,
+			BatchBytes:             producerConf.BatchBytes,
 			MaxAttempts:            3,
 			RequiredAcks:           kafka.RequireAll,
 			AllowAutoTopicCreation: true,
@@ -99,8 +104,7 @@ func (c *Client) NewProducer(producerConf ProducerConfig) (p *Producer, err erro
 			Compression:            producerConf.Compression,
 			Transport:              transport,
 		},
-	}
-	return
+	}, nil
 }
 
 // Close tries to close the producer, but it will return sooner if the context is canceled.
@@ -165,8 +169,10 @@ func isErrTemporary(err error) bool {
 	if isTransientNetworkError {
 		return true
 	}
-	var tempError interface{ Temporary() bool }
-	if errors.As(err, &tempError) {
+	if tempError, ok := errors.AsType[interface {
+		error
+		Temporary() bool
+	}](err); ok {
 		return tempError.Temporary()
 	}
 	if os.IsTimeout(err) {
@@ -176,15 +182,8 @@ func isErrTemporary(err error) bool {
 }
 
 func IsProducerErrTemporary(err error) bool {
-	var we kafka.WriteErrors
-	if errors.As(err, &we) {
-		for _, err := range we {
-			// if at least one was temporary then we treat the whole batch as such
-			if isErrTemporary(err) {
-				return true
-			}
-		}
-		return false
+	if we, ok := errors.AsType[kafka.WriteErrors](err); ok {
+		return slices.ContainsFunc(we, isErrTemporary)
 	}
 	return isErrTemporary(err)
 }
