@@ -20,10 +20,10 @@ func TestSingleSender(t *testing.T) {
 
 	send := func(ctx context.Context, s *async.SingleSender[valueOrError], times int) (sendCalls int) {
 		defer s.Close()
-		for i := 0; i < times; i++ {
+		for i := range times {
 			if ctx.Err() != nil {
 				s.Send(valueOrError{err: ctx.Err()})
-				return
+				return sendCalls
 			}
 			s.Send(valueOrError{value: i})
 			sendCalls++
@@ -144,7 +144,7 @@ func TestSingleSender(t *testing.T) {
 		g := &errgroup.Group{}
 
 		g.Go(func() error {
-			for i := 0; i < 10; i++ {
+			for i := range 10 {
 				s.Send(valueOrError{value: i})
 			}
 			s.Close()
@@ -218,5 +218,34 @@ func TestSingleSender(t *testing.T) {
 		}
 
 		require.Empty(t, values)
+	})
+
+	t.Run("concurrent close operations", func(t *testing.T) {
+		defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+		s := async.SingleSender[valueOrError]{}
+		_, ch, _ := s.Begin(context.Background())
+
+		// Start a goroutine to consume from the channel to prevent blocking
+		done := make(chan struct{})
+		go func() {
+			for range ch {
+				// consume values until channel is closed
+			}
+			close(done)
+		}()
+
+		// Multiple goroutines calling Close() simultaneously
+		g := &errgroup.Group{}
+		for range 10 {
+			g.Go(func() error {
+				s.Close()
+				return nil
+			})
+		}
+
+		_ = g.Wait()
+
+		// Wait for the consumer goroutine to finish
+		<-done
 	})
 }
