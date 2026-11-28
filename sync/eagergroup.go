@@ -8,7 +8,7 @@ import (
 // A EagerGroup is a collection of goroutines working on subtasks that are part of
 // the same overall task.
 //
-// Use NewEagerGroup to create a new group.
+// Use NewEagerGroup to create a new group, since a zero EagerGroup is not valid.
 type EagerGroup struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
@@ -71,8 +71,7 @@ func (g *EagerGroup) Go(f func() error) {
 		}
 	}
 
-	g.wg.Add(1)
-	go func() {
+	g.wg.Go(func() {
 		err := g.ctx.Err()
 		if err == nil {
 			err = f()
@@ -86,8 +85,7 @@ func (g *EagerGroup) Go(f func() error) {
 		if g.sem != nil {
 			<-g.sem
 		}
-		g.wg.Done()
-	}()
+	})
 }
 
 // Wait blocks until all function calls from the Go method have returned, then

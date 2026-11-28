@@ -9,6 +9,7 @@ import (
 
 	"github.com/samber/lo"
 
+	"github.com/khulnasoft/go-kit/config"
 	"github.com/khulnasoft/go-kit/queue"
 	"github.com/khulnasoft/go-kit/stats"
 )
@@ -48,6 +49,22 @@ type Limiter interface {
 	// Caller is expected to call the returned function to end the operation, otherwise
 	// the slot will be reserved indefinitely. End can be called multiple times without any side effects
 	BeginWithPriority(key string, priority LimiterPriorityValue) (end func())
+
+	// BeginWithSleep starts a new operation with sleep capability, blocking until a slot becomes available.
+	// Returns a LimiterExecutionHandle that can be used to sleep during the operation without affecting working time metrics or blocking other waiting operations
+	BeginWithSleep(key string) LimiterExecution
+
+	// BeginWithSleepAndPriority starts a new operation with sleep capability and priority, blocking until a slot becomes available.
+	// Returns a LimiterExecutionHandle that can be used to sleep during the operation without affecting working time metrics or blocking other waiting operations
+	BeginWithSleepAndPriority(key string, priority LimiterPriorityValue) LimiterExecution
+}
+
+// LimiterExecution represents a function that can end a limiter operation and optionally sleep
+type LimiterExecution interface {
+	// End the limiter operation (same as calling the function directly)
+	End()
+	// Sleep pauses the working timer for the specified duration
+	Sleep(ctx context.Context, duration time.Duration) error
 }
 
 var WithLimiterStatsTriggerFunc = func(triggerFunc func() <-chan time.Time) func(*limiter) {
@@ -70,7 +87,12 @@ var WithLimiterTags = func(tags stats.Tags) func(*limiter) {
 
 // NewLimiter creates a new limiter
 func NewLimiter(ctx context.Context, wg *sync.WaitGroup, name string, limit int, statsf stats.Stats, opts ...func(*limiter)) Limiter {
-	if limit <= 0 {
+	return NewReloadableLimiter(ctx, wg, name, config.SingleValueLoader(limit), statsf, opts...)
+}
+
+// NewReloadableLimiter creates a new limiter with a hot-reloadable limit, i.e. the limit can be changed at runtime
+func NewReloadableLimiter(ctx context.Context, wg *sync.WaitGroup, name string, limit config.ValueLoader[int], statsf stats.Stats, opts ...func(*limiter)) Limiter {
+	if limit.Load() <= 0 {
 		panic(fmt.Errorf("limit for %q must be greater than 0", name))
 	}
 	l := &limiter{
@@ -92,9 +114,7 @@ func NewLimiter(ctx context.Context, wg *sync.WaitGroup, name string, limit int,
 	l.stats.activeGauge = statsf.NewTaggedStat(name+"_limiter_active_routines", stats.GaugeType, l.tags)
 	l.stats.availabilityGauge = statsf.NewTaggedStat(name+"_limiter_availability", stats.GaugeType, l.tags)
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -104,17 +124,18 @@ func NewLimiter(ctx context.Context, wg *sync.WaitGroup, name string, limit int,
 			l.mu.Lock()
 			l.stats.activeGauge.Gauge(l.count)
 			l.stats.waitGauge.Gauge(len(l.waitList))
-			availability := float64(l.limit-l.count) / float64(l.limit)
+			limit := l.limit.Load()
+			availability := float64(limit-l.count) / float64(limit)
 			l.stats.availabilityGauge.Gauge(availability)
 			l.mu.Unlock()
 		}
-	}()
+	})
 	return l
 }
 
 type limiter struct {
 	name          string
-	limit         int
+	limit         config.ValueLoader[int]
 	tags          stats.Tags
 	dynamicPeriod time.Duration
 
@@ -145,36 +166,36 @@ func (l *limiter) Begin(key string) (end func()) {
 }
 
 func (l *limiter) BeginWithPriority(key string, priority LimiterPriorityValue) (end func()) {
+	return l.BeginWithSleepAndPriority(key, priority).End
+}
+
+func (l *limiter) BeginWithSleep(key string) LimiterExecution {
+	return l.BeginWithSleepAndPriority(key, LimiterPriorityValueLow)
+}
+
+func (l *limiter) BeginWithSleepAndPriority(key string, priority LimiterPriorityValue) LimiterExecution {
+	tags := lo.Assign(l.tags, stats.Tags{"key": key})
 	start := time.Now()
 	l.wait(priority)
-	tags := lo.Assign(l.tags, stats.Tags{"key": key})
-	l.stats.stat.NewTaggedStat(l.name+"_limiter_waiting", stats.TimerType, tags).Since(start)
-	start = time.Now()
-	var endOnce sync.Once
-
-	end = func() {
-		endOnce.Do(func() {
-			defer l.stats.stat.NewTaggedStat(l.name+"_limiter_working", stats.TimerType, tags).Since(start)
-			l.mu.Lock()
-			l.count--
-			if len(l.waitList) == 0 {
-				l.mu.Unlock()
-				return
-			}
-			next := heap.Pop(&l.waitList).(*queue.Item[chan struct{}])
-			l.count++
-			l.mu.Unlock()
-			next.Value <- struct{}{}
-			close(next.Value)
-		})
+	totalWaiting := time.Since(start)
+	return &limiterExecution{
+		p:            priority,
+		l:            l,
+		tags:         tags,
+		workingStart: time.Now(),
+		totalWaiting: totalWaiting,
 	}
-	return end
 }
 
 // wait until a slot becomes available
 func (l *limiter) wait(priority LimiterPriorityValue) {
 	l.mu.Lock()
-	if l.count < l.limit {
+	limit := l.limit.Load()
+	if limit <= 0 {
+		l.mu.Unlock()
+		panic(fmt.Errorf("limit for %q must be greater than 0", l.name))
+	}
+	if l.count < limit {
 		l.count++
 		l.mu.Unlock()
 		return
@@ -211,5 +232,68 @@ func (l *limiter) wait(priority LimiterPriorityValue) {
 				return
 			}
 		}
+	}
+}
+
+func (l *limiter) end() {
+	l.mu.Lock()
+	l.count--
+	if len(l.waitList) == 0 {
+		l.mu.Unlock()
+		return
+	}
+	next := heap.Pop(&l.waitList).(*queue.Item[chan struct{}])
+	l.count++
+	l.mu.Unlock()
+	next.Value <- struct{}{}
+	close(next.Value)
+}
+
+type limiterExecution struct {
+	p             LimiterPriorityValue
+	l             *limiter
+	tags          stats.Tags
+	workingStart  time.Time
+	totalWorking  time.Duration
+	totalWaiting  time.Duration
+	totalSleeping time.Duration
+	ended         bool
+	endOnce       sync.Once
+}
+
+func (le *limiterExecution) End() {
+	le.endOnce.Do(func() {
+		le.l.end()
+		le.totalWorking += time.Since(le.workingStart)
+		le.l.stats.stat.NewTaggedStat(le.l.name+"_limiter_waiting", stats.TimerType, le.tags).SendTiming(le.totalWaiting)
+		le.l.stats.stat.NewTaggedStat(le.l.name+"_limiter_sleeping", stats.TimerType, le.tags).SendTiming(le.totalSleeping)
+		le.l.stats.stat.NewTaggedStat(le.l.name+"_limiter_working", stats.TimerType, le.tags).SendTiming(le.totalWorking)
+		le.ended = true
+	})
+}
+
+func (le *limiterExecution) Sleep(ctx context.Context, duration time.Duration) error {
+	if le.ended {
+		return fmt.Errorf("limiter execution has ended, sleep not allowed")
+	}
+	start := time.Now()
+	// before sleeping we need to release the slot
+	// so that other waiting operations can proceed
+	le.l.end()
+	le.totalWorking += time.Since(le.workingStart)
+
+	defer func() {
+		le.totalSleeping += time.Since(start)
+		// reacquire the slot after sleeping
+		waitStart := time.Now()
+		le.l.wait(le.p)
+		le.totalWaiting += time.Since(waitStart)
+		le.workingStart = time.Now()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(duration):
+		return nil
 	}
 }
