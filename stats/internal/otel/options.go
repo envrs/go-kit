@@ -84,11 +84,11 @@ func WithTracingSyncer() TracerProviderOption {
 	}
 }
 
-// WithZipkin allows to set the tracer provider to use Zipkin
-// This means that the SDK will send the data to Zipkin directly instead of using the collector.
-func WithZipkin() TracerProviderOption {
+// WithOTLPHTTP configures the tracer provider to use OTLP over HTTP instead of gRPC.
+// The endpoint should be in the format "host:port" (without scheme).
+func WithOTLPHTTP() TracerProviderOption {
 	return func(c *tracerProviderConfig) {
-		c.withZipkin = true
+		c.withOTLPHTTP = true
 	}
 }
 
@@ -170,6 +170,60 @@ func WithHistogramBucketBoundaries(instrumentName, meterName string, boundaries 
 		sdkmetric.Stream{
 			Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
 				Boundaries: boundaries,
+			},
+		},
+	)
+	return func(c *meterProviderConfig) {
+		c.views = append(c.views, newView)
+	}
+}
+
+// WithDefaultExponentialHistogram configures all histograms to use exponential bucketing.
+// Exponential histograms provide better accuracy and lower memory usage for high-dynamic-range metrics.
+// maxSize controls the maximum number of buckets (default: 160, min: 1, max: 160).
+// maxScale is the starting (highest) resolution the SDK downscales from; OTel accepts [-10, 20], but the
+// Prometheus exporter caps native-histogram schema at 8 and downscales anything higher at export, so values
+// above 8 only waste aggregation work. 0 means scale 0 (coarse 2x buckets); 8 is the finest Prometheus resolution.
+// See https://github.com/open-telemetry/opentelemetry-go/blob/sdk/metric/v1.43.0/sdk/metric/aggregation.go#L145-L153
+func WithDefaultExponentialHistogram(maxSize, maxScale int32) MeterProviderOption {
+	return func(c *meterProviderConfig) {
+		c.defaultHistogramBuckets = sdkmetric.NewView(
+			sdkmetric.Instrument{
+				Kind: sdkmetric.InstrumentKindHistogram,
+			},
+			sdkmetric.Stream{
+				Aggregation: sdkmetric.AggregationBase2ExponentialHistogram{
+					MaxSize:  maxSize,
+					MaxScale: maxScale,
+				},
+			},
+		)
+	}
+}
+
+// WithExponentialHistogram configures a specific histogram to use exponential bucketing.
+// Exponential histograms provide better accuracy and lower memory usage for high-dynamic-range metrics.
+// meterName is optional.
+// maxSize controls the maximum number of buckets (default: 160, min: 1, max: 160).
+// maxScale is the starting (highest) resolution; OTel accepts [-10, 20], but the Prometheus exporter caps
+// native-histogram schema at 8 and downscales anything higher at export, so values above 8 only waste
+// aggregation work. 0 means scale 0 (coarse 2x buckets); 8 is the finest Prometheus resolution.
+// See WithDefaultExponentialHistogram.
+func WithExponentialHistogram(instrumentName, meterName string, maxSize, maxScale int32) MeterProviderOption {
+	var scope instrumentation.Scope
+	if meterName != "" {
+		scope.Name = meterName
+	}
+	newView := sdkmetric.NewView(
+		sdkmetric.Instrument{
+			Name:  instrumentName,
+			Scope: scope,
+			Kind:  sdkmetric.InstrumentKindHistogram,
+		},
+		sdkmetric.Stream{
+			Aggregation: sdkmetric.AggregationBase2ExponentialHistogram{
+				MaxSize:  maxSize,
+				MaxScale: maxScale,
 			},
 		},
 	)

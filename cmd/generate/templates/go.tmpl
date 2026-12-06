@@ -1,0 +1,14 @@
+// Package labels
+// It contains labels for the {{ .Domain }} domain
+// GENERATED CODE - DO NOT EDIT
+package labels
+
+import (
+    log "github.com/khulnasoft/go-kit/logger"
+)
+
+var (
+{{- range .Labels }}
+    {{ .Name | ToCamelWithInitialisms }} = func(v {{ .GoType }}) log.Field { return log.New{{ .Type | ToCamel }}Field({{ "v" | .GoFieldValues }}) }
+{{- end }}
+)

@@ -14,6 +14,7 @@ import (
 	dockertesthelper "github.com/khulnasoft/go-kit/testhelper/docker"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/internal"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/registry"
 )
 
 const transformerPort = "9090/tcp"
@@ -31,6 +32,8 @@ type config struct {
 	envs         []string
 	extraHosts   []string
 	network      *docker.Network
+	authConfig   docker.AuthConfiguration
+	bindIP       string
 }
 
 func (c *config) setBackendConfigURL(url string) {
@@ -38,7 +41,8 @@ func (c *config) setBackendConfigURL(url string) {
 		lo.Filter(c.envs, func(s string, _ int) bool {
 			return !strings.HasPrefix(s, "CONFIG_BACKEND_URL=")
 		}),
-		"CONFIG_BACKEND_URL="+url)
+		"CONFIG_BACKEND_URL="+url,
+	)
 }
 
 // WithUserTransformations will mock BE config to set transformation for given transformation versionID to transformation function map
@@ -109,16 +113,29 @@ func WithRepository(repository string) Option {
 	}
 }
 
+func WithDockerAuth(authConfig docker.AuthConfiguration) Option {
+	return func(conf *config) {
+		conf.authConfig = authConfig
+	}
+}
+
+func WithBindIP(bindIP string) Option {
+	return func(conf *config) {
+		conf.bindIP = bindIP
+	}
+}
+
 func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...Option) (*Resource, error) {
-	// Set Rudder Transformer
+	// Set Khulnasoft Transformer
 	// pulls an image first to make sure we don't have an old cached version locally,
 	// then it creates a container based on it and runs it
 	conf := &config{
-		repository:   "rudderstack/rudder-transformer",
+		repository:   "khulnasoft/khulnasoft-transformer",
 		tag:          "latest",
 		exposedPorts: []string{"9090"},
 		envs: []string{
-			"CONFIG_BACKEND_URL=https://api.rudderstack.com",
+			"CONFIG_BACKEND_URL=https://api.khulnasoft.com",
+			"NODE_OPTIONS=--no-node-snapshot",
 		},
 	}
 
@@ -126,11 +143,11 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...Option) (*Resource
 		opt(conf)
 	}
 
-	err := pool.Client.PullImage(docker.PullImageOptions{
-		Repository: conf.repository,
+	imageRepository := registry.ImagePath(conf.repository)
+	if err := pool.Client.PullImage(docker.PullImageOptions{
+		Repository: imageRepository,
 		Tag:        conf.tag,
-	}, docker.AuthConfiguration{})
-	if err != nil {
+	}, registry.AuthConfiguration()); err != nil {
 		return nil, fmt.Errorf("failed to pull image: %w", err)
 	}
 
@@ -139,12 +156,13 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...Option) (*Resource
 		networkID = conf.network.ID
 	}
 	transformerContainer, err := pool.RunWithOptions(&dockertest.RunOptions{
-		Repository:   conf.repository,
+		Repository:   imageRepository,
 		Tag:          conf.tag,
-		PortBindings: internal.IPv4PortBindings(conf.exposedPorts),
+		PortBindings: internal.IPv4PortBindings(conf.exposedPorts, internal.WithBindIP(conf.bindIP)),
 		Env:          conf.envs,
 		ExtraHosts:   conf.extraHosts,
 		NetworkID:    networkID,
+		Auth:         registry.AuthConfiguration(),
 	}, internal.DefaultHostConfig)
 	if err != nil {
 		return nil, err

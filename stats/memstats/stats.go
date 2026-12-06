@@ -128,7 +128,7 @@ func (m *Measurement) Increment() {
 }
 
 // Gauge implements stats.Measurement
-func (m *Measurement) Gauge(value interface{}) {
+func (m *Measurement) Gauge(value any) {
 	if m.mType != stats.GaugeType {
 		panic("operation Gauge not supported for measurement type:" + m.mType)
 	}
@@ -290,7 +290,7 @@ func (ms *Store) Spans() ([]tracemodel.Span, error) {
 
 	// adding missing curly brackets and converting to a valid JSON array
 	jsonData := "[" + ms.tracingBuffer.String() + "]"
-	jsonData = strings.Replace(jsonData, "}\n{", "},{", -1)
+	jsonData = strings.ReplaceAll(jsonData, "}\n{", "},{")
 
 	var spans []tracemodel.Span
 	err := json.Unmarshal([]byte(jsonData), &spans)

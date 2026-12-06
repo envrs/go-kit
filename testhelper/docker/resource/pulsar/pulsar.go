@@ -3,11 +3,13 @@ package pulsar
 import (
 	"bytes"
 	"fmt"
+	"sync"
 
 	"github.com/ory/dockertest/v3"
 
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/internal"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/registry"
 )
 
 type Resource struct {
@@ -15,11 +17,18 @@ type Resource struct {
 	AdminURL string
 	// URLInNetwork is the URL accessible from the provided Docker network (if any).
 	URLInNetwork string
+
+	container *dockertest.Resource
+	purge     func()
 }
+
+// Purge is an optional method that can be called to purge the container before the test finishes.
+// It can be useful in integration tests to test what happens in the system when the container is removed.
+func (r *Resource) Purge() { r.purge() }
 
 func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...Option) (*Resource, error) {
 	c := &config{
-		tag: "3.2.4",
+		tag: "3.3.6",
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -30,23 +39,28 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...Option) (*Resource
 		networkID = c.network.ID
 	}
 	container, err := pool.RunWithOptions(&dockertest.RunOptions{
-		Repository:   "apachepulsar/pulsar",
+		Repository:   registry.ImagePath("apachepulsar/pulsar"),
 		Tag:          c.tag,
-		Env:          []string{},
+		Env:          c.containerEnv(),
 		ExposedPorts: []string{"6650/tcp", "8080/tcp"},
 		PortBindings: internal.IPv4PortBindings([]string{"6650", "8080"}),
-		Cmd:          []string{"bin/pulsar", "standalone"},
+		Cmd:          c.containerCmd(),
 		NetworkID:    networkID,
+		Auth:         registry.AuthConfiguration(),
 	}, internal.DefaultHostConfig)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot run pulsar container: %w", err)
 	}
 
-	d.Cleanup(func() {
-		if err := pool.Purge(container); err != nil {
-			d.Log("Could not purge resource:", err)
-		}
-	})
+	purgeOnce := sync.Once{}
+	purge := func() {
+		purgeOnce.Do(func() {
+			if err := pool.Purge(container); err != nil {
+				d.Log("Could not purge resource:", err)
+			}
+		})
+	}
+	d.Cleanup(purge)
 
 	url := fmt.Sprintf("pulsar://127.0.0.1:%s", container.GetPort("6650/tcp"))
 	adminURL := fmt.Sprintf("http://127.0.0.1:%s", container.GetPort("8080/tcp"))
@@ -79,5 +93,7 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...Option) (*Resource
 		URL:          url,
 		AdminURL:     adminURL,
 		URLInNetwork: urlInNetwork,
+		container:    container,
+		purge:        purge,
 	}, nil
 }

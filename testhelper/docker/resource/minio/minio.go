@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,14 @@ import (
 	"github.com/khulnasoft/go-kit/httputil"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource"
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/internal"
+	"github.com/khulnasoft/go-kit/testhelper/docker/resource/registry"
+)
+
+// Silo is the maintained fork of MinIO: MinIO deleted its community images in September 2026, and pgsty/minio stopped
+// at the rename to Silo. The tag pins the multi-arch index digest, so amd64 and arm64 hosts run the same release.
+const (
+	Repository = "pgsty/silo"
+	DefaultTag = "RELEASE.2026-09-16T00-00-00Z@sha256:635197cb9f36d01bee221d34d1c7d7960f6a95c48b0b6c01d99cd13bdae51a46"
 )
 
 type Resource struct {
@@ -30,6 +39,11 @@ type Resource struct {
 	Endpoint        string
 	Region          string
 	Client          *minio.Client
+	// ContainerName is unique per Setup, so parallel tests on one network do not collide.
+	ContainerName string
+	// NetworkEndpoint is "<ContainerName>:9000". Only containers on the WithNetwork network can dial it.
+	// It is empty without WithNetwork, because the default bridge has no name resolution.
+	NetworkEndpoint string
 }
 
 type File struct {
@@ -41,14 +55,14 @@ type File struct {
 
 func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*Resource, error) {
 	const (
-		bucket          = "rudder-saas"
+		bucket          = "khulnasoft-saas"
 		region          = "us-east-1"
 		accessKeyId     = "MYACCESSKEY"
 		secretAccessKey = "MYSECRETKEY"
 	)
 
 	c := &Config{
-		Tag:     "latest",
+		Tag:     DefaultTag,
 		Options: []string{},
 	}
 	for _, opt := range opts {
@@ -59,12 +73,21 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*R
 	if c.Network != nil {
 		networkID = c.Network.ID
 	}
+	containerName := "minio-" + strings.ToLower(rand.Text())
+
+	repository := registry.ImagePath(Repository)
+	if err := internal.PullImage(pool, repository, c.Tag); err != nil {
+		return nil, fmt.Errorf("pulling minio image: %w", err)
+	}
 
 	minioContainer, err := pool.RunWithOptions(&dockertest.RunOptions{
-		Repository: "minio/minio",
+		Repository: repository,
 		Tag:        c.Tag,
+		Name:       containerName,
+		Hostname:   containerName,
 		NetworkID:  networkID,
 		Cmd:        []string{"server", "/data"},
+		Auth:       registry.AuthConfiguration(),
 		Env: append([]string{
 			fmt.Sprintf("MINIO_ACCESS_KEY=%s", accessKeyId),
 			fmt.Sprintf("MINIO_SECRET_KEY=%s", secretAccessKey),
@@ -114,7 +137,14 @@ func Setup(pool *dockertest.Pool, d resource.Cleaner, opts ...func(*Config)) (*R
 		return nil, fmt.Errorf("could not create bucket %q: %w", bucket, err)
 	}
 
+	var networkEndpoint string
+	if c.Network != nil {
+		networkEndpoint = containerName + ":9000"
+	}
+
 	return &Resource{
+		ContainerName:   containerName,
+		NetworkEndpoint: networkEndpoint,
 		BucketName:      bucket,
 		AccessKeyID:     accessKeyId,
 		AccessKeySecret: secretAccessKey,

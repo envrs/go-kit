@@ -4,48 +4,118 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	s3manager "github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	"github.com/mitchellh/mapstructure"
 	"github.com/samber/lo"
 
-	"github.com/khulnasoft/go-kit/logger"
+	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
 
-	SpacesManager "github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/khulnasoft/go-kit/awsutil"
+	"github.com/khulnasoft/go-kit/logger"
 )
 
 type DigitalOceanConfig struct {
-	Bucket         string
-	Prefix         string
-	EndPoint       string
-	AccessKeyID    string
-	AccessKey      string
-	Region         *string
-	ForcePathStyle *bool
-	DisableSSL     *bool
+	Bucket         string  `mapstructure:"bucketName"`
+	Prefix         string  `mapstructure:"prefix"`
+	EndPoint       string  `mapstructure:"endPoint"`
+	AccessKeyID    string  `mapstructure:"accessKeyID"`
+	AccessKey      string  `mapstructure:"accessKey"`
+	Region         *string `mapstructure:"region"`
+	ForcePathStyle *bool   `mapstructure:"s3ForcePathStyle"`
+	DisableSSL     *bool   `mapstructure:"disableSSL"`
 }
 
-// NewDigitalOceanManager creates a new file manager for digital ocean spaces
-func NewDigitalOceanManager(config map[string]interface{}, log logger.Logger, defaultTimeout func() time.Duration) (*digitalOceanManager, error) {
+type digitalOceanManager struct {
+	*baseManager
+	config *DigitalOceanConfig
+
+	sessionConfig *awsutil.SessionConfig
+	client        *s3.Client
+	clientMu      sync.Mutex
+}
+
+func NewDigitalOceanManager(
+	config map[string]any, log logger.Logger, defaultTimeout func() time.Duration,
+) (*digitalOceanManager, error) {
+	var doConfig DigitalOceanConfig
+	if err := mapstructure.Decode(config, &doConfig); err != nil {
+		return nil, fmt.Errorf("failed to decode DigitalOcean config: %w", err)
+	}
+
+	sessionConfig, err := awsutil.NewSimpleSessionConfig(config, "digitalocean")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create DigitalOcean session config: %w", err)
+	}
+
+	// DigitalOcean Spaces requires a region, but it's often embedded in the endpoint
+	if doConfig.Region == nil || *doConfig.Region == "" {
+		region := getSpacesLocation(doConfig.EndPoint)
+		doConfig.Region = &region
+		sessionConfig.Region = region
+	}
+
 	return &digitalOceanManager{
 		baseManager: &baseManager{
 			logger:         log,
 			defaultTimeout: defaultTimeout,
 		},
-		Config: digitalOceanConfig(config),
+		config:        &doConfig,
+		sessionConfig: sessionConfig,
 	}, nil
 }
 
-func (manager *digitalOceanManager) ListFilesWithPrefix(ctx context.Context, startAfter, prefix string, maxItems int64) ListSession {
+func (m *digitalOceanManager) getClient(ctx context.Context) (*s3.Client, error) {
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+
+	if m.client != nil {
+		return m.client, nil
+	}
+
+	if m.config.Bucket == "" {
+		return nil, errors.New("no storage bucket configured to downloader")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, m.getTimeout())
+	defer cancel()
+
+	cnf, err := awsutil.CreateAWSConfig(ctx, m.sessionConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create DigitalOcean AWS config: %w", err)
+	}
+
+	client := s3.NewFromConfig(cnf, func(o *s3.Options) {
+		if m.config.EndPoint != "" {
+			o.BaseEndpoint = aws.String(m.config.EndPoint)
+		}
+		o.UsePathStyle = aws.ToBool(m.config.ForcePathStyle)
+		o.EndpointOptions.DisableHTTPS = aws.ToBool(m.config.DisableSSL)
+		if m.timeout != 0 {
+			o.HTTPClient = &http.Client{
+				Timeout: m.timeout,
+			}
+		}
+	})
+
+	m.client = client
+	return m.client, nil
+}
+
+func (m *digitalOceanManager) ListFilesWithPrefix(ctx context.Context, startAfter, prefix string, maxItems int64) ListSession {
 	return &digitalOceanListSession{
 		baseListSession: &baseListSession{
 			ctx:        ctx,
@@ -53,230 +123,165 @@ func (manager *digitalOceanManager) ListFilesWithPrefix(ctx context.Context, sta
 			prefix:     prefix,
 			maxItems:   maxItems,
 		},
-		manager:     manager,
+		manager:     m,
 		isTruncated: true,
 	}
 }
 
-func (manager *digitalOceanManager) Download(ctx context.Context, output *os.File, key string) error {
-	downloadSession, err := manager.getSession()
+func (m *digitalOceanManager) Download(ctx context.Context, output io.WriterAt, key string, opts ...DownloadOption) error {
+	downloadOpts := applyDownloadOptions(opts...)
+	client, err := m.getClient(ctx)
 	if err != nil {
-		return fmt.Errorf("error starting Digital Ocean Spaces session: %w", err)
+		return fmt.Errorf("digitalocean client: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, manager.getTimeout())
+	downloader := s3manager.NewDownloader(client)
+
+	ctx, cancel := context.WithTimeout(ctx, m.getTimeout())
 	defer cancel()
 
-	downloader := SpacesManager.NewDownloader(downloadSession)
-	_, err = downloader.DownloadWithContext(ctx, output,
-		&s3.GetObjectInput{
-			Bucket: aws.String(manager.Config.Bucket),
-			Key:    aws.String(key),
-		})
-
-	return err
-}
-
-func (manager *digitalOceanManager) Upload(ctx context.Context, file *os.File, prefixes ...string) (UploadedFile, error) {
-	if manager.Config.Bucket == "" {
-		return UploadedFile{}, errors.New("no storage bucket configured to uploader")
+	getObjectInput := &s3.GetObjectInput{
+		Bucket: aws.String(m.config.Bucket),
+		Key:    aws.String(key),
 	}
-
-	fileName := path.Join(manager.Config.Prefix, path.Join(prefixes...), path.Base(file.Name()))
-
-	uploadInput := &SpacesManager.UploadInput{
-		ACL:    aws.String("bucket-owner-full-control"),
-		Bucket: aws.String(manager.Config.Bucket),
-		Key:    aws.String(fileName),
-		Body:   file,
-	}
-	uploadSession, err := manager.getSession()
-	if err != nil {
-		return UploadedFile{}, fmt.Errorf("error starting Digital Ocean Spaces session: %w", err)
-	}
-	DOmanager := SpacesManager.NewUploader(uploadSession)
-
-	ctx, cancel := context.WithTimeout(ctx, manager.getTimeout())
-	defer cancel()
-
-	output, err := DOmanager.UploadWithContext(ctx, uploadInput)
-	if err != nil {
-		if awsError, ok := err.(awserr.Error); ok && awsError.Code() == "MissingRegion" {
-			err = fmt.Errorf("bucket %q not found", manager.Config.Bucket)
+	if downloadOpts.isRangeRequest {
+		var rangeOpt string
+		if downloadOpts.length > 0 {
+			rangeOpt = fmt.Sprintf("bytes=%d-%d", downloadOpts.offset, downloadOpts.offset+downloadOpts.length-1)
+		} else {
+			rangeOpt = fmt.Sprintf("bytes=%d-", downloadOpts.offset)
 		}
-		return UploadedFile{}, err
+		getObjectInput.Range = aws.String(rangeOpt)
 	}
 
-	return UploadedFile{Location: output.Location, ObjectName: fileName}, err
-}
-
-func (manager *digitalOceanManager) Delete(ctx context.Context, keys []string) error {
-	sess, err := manager.getSession()
+	_, err = downloader.Download(ctx, output, getObjectInput)
 	if err != nil {
-		return fmt.Errorf("error starting Digital Ocean Spaces session: %w", err)
-	}
-
-	objects := make([]*s3.ObjectIdentifier, len(keys))
-	for i, key := range keys {
-		objects[i] = &s3.ObjectIdentifier{Key: aws.String(key)}
-	}
-
-	svc := s3.New(sess)
-
-	batchSize := 1000 // max accepted by DeleteObjects API
-	chunks := lo.Chunk(objects, batchSize)
-	for _, chunk := range chunks {
-		input := &s3.DeleteObjectsInput{
-			Bucket: aws.String(manager.Config.Bucket),
-			Delete: &s3.Delete{
-				Objects: chunk,
-			},
+		if _, ok := errors.AsType[*types.NoSuchKey](err); ok {
+			return ErrKeyNotFound
 		}
-
-		_ctx, cancel := context.WithTimeout(ctx, manager.getTimeout())
-		_, err := svc.DeleteObjectsWithContext(_ctx, input)
-		if err != nil {
-			if aerr, ok := err.(awserr.Error); ok {
-				manager.logger.Errorf(`Error while deleting digital ocean spaces objects: %v, error code: %v`, aerr.Error(), aerr.Code())
-			} else {
-				// Print the error, cast err to awserr.Error to get the Code and
-				// Message from an error.
-				manager.logger.Errorf(`Error while deleting digital ocean spaces objects: %v`, aerr.Error())
-			}
-			cancel()
-			return err
-		}
-		cancel()
+		return fmt.Errorf("failed to download from DigitalOcean Spaces: %w", err)
 	}
 	return nil
 }
 
-func (manager *digitalOceanManager) Prefix() string {
-	return manager.Config.Prefix
+func (m *digitalOceanManager) Upload(ctx context.Context, file *os.File, prefixes ...string) (UploadedFile, error) {
+	objName := path.Join(m.config.Prefix, path.Join(prefixes...), path.Base(file.Name()))
+	return m.UploadReader(ctx, objName, file)
 }
 
-func (manager *digitalOceanManager) GetDownloadKeyFromFileLocation(location string) string {
+func (m *digitalOceanManager) UploadReader(ctx context.Context, fileName string, rdr io.Reader) (UploadedFile, error) {
+	if m.config.Bucket == "" {
+		return UploadedFile{}, errors.New("no storage bucket configured to uploader")
+	}
+
+	uploadInput := &s3.PutObjectInput{
+		ACL:    types.ObjectCannedACLBucketOwnerFullControl,
+		Bucket: aws.String(m.config.Bucket),
+		Key:    aws.String(fileName),
+		Body:   rdr,
+	}
+
+	client, err := m.getClient(ctx)
+	if err != nil {
+		return UploadedFile{}, fmt.Errorf("digitalocean client: %w", err)
+	}
+	uploader := s3manager.NewUploader(client)
+
+	ctx, cancel := context.WithTimeout(ctx, m.getTimeout())
+	defer cancel()
+
+	output, err := uploader.Upload(ctx, uploadInput)
+	if err != nil {
+		if regionError, ok := errors.AsType[*aws.MissingRegionError](err); ok {
+			err = fmt.Errorf(`missing region for bucket %q: %w`, m.config.Bucket, regionError)
+		}
+		return UploadedFile{}, fmt.Errorf("failed to upload to DigitalOcean Spaces: %w", err)
+	}
+
+	return UploadedFile{Location: output.Location, ObjectName: fileName}, nil
+}
+
+func (m *digitalOceanManager) Delete(ctx context.Context, keys []string) error {
+	client, err := m.getClient(ctx)
+	if err != nil {
+		return fmt.Errorf("digitalocean client: %w", err)
+	}
+
+	if len(keys) == 0 {
+		return nil
+	}
+
+	var objects []types.ObjectIdentifier
+	for _, key := range keys {
+		objects = append(objects, types.ObjectIdentifier{Key: aws.String(key)})
+	}
+
+	batchSize := 1000 // max accepted by DeleteObjects API
+	chunks := lo.Chunk(objects, batchSize)
+	for _, chunk := range chunks {
+		deleteCtx, cancel := context.WithTimeout(ctx, m.getTimeout())
+		_, err := client.DeleteObjects(deleteCtx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(m.config.Bucket),
+			Delete: &types.Delete{
+				Objects: chunk,
+			},
+		})
+		cancel()
+		if err != nil {
+			if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
+				m.logger.Errorn(
+					"Error while deleting DigitalOcean Spaces objects",
+					logger.NewStringField("error_code", apiErr.ErrorCode()),
+					obskit.Error(err),
+				)
+			} else {
+				m.logger.Errorn("Error while deleting DigitalOcean Spaces objects", obskit.Error(err))
+			}
+			return fmt.Errorf("failed to delete DigitalOcean Spaces objects: %w", err)
+		}
+	}
+	return nil
+}
+
+func (m *digitalOceanManager) Prefix() string {
+	return m.config.Prefix
+}
+
+func (m *digitalOceanManager) GetObjectNameFromLocation(location string) (string, error) {
 	parsedUrl, err := url.Parse(location)
 	if err != nil {
-		fmt.Println("error while parsing location url: ", err)
+		return "", fmt.Errorf("failed to parse location URL: %w", err)
 	}
-	trimedUrl := strings.TrimLeft(parsedUrl.Path, "/")
-	if (manager.Config.ForcePathStyle != nil && *manager.Config.ForcePathStyle) || (!strings.Contains(parsedUrl.Host, manager.Config.Bucket)) {
-		return strings.TrimPrefix(trimedUrl, fmt.Sprintf(`%s/`, manager.Config.Bucket))
+	trimmedURL := strings.TrimLeft(parsedUrl.Path, "/")
+	if (m.config.ForcePathStyle != nil && *m.config.ForcePathStyle) ||
+		(!strings.Contains(parsedUrl.Host, m.config.Bucket)) {
+		return strings.TrimPrefix(trimmedURL, fmt.Sprintf(`%s/`, m.config.Bucket)), nil
 	}
-	return trimedUrl
+	return trimmedURL, nil
 }
 
-/*
-GetObjectNameFromLocation gets the object name/key name from the object location url
-
-	https://rudder.sgp1.digitaloceanspaces.com/key - >> key
-*/
-func (manager *digitalOceanManager) GetObjectNameFromLocation(location string) (string, error) {
+func (m *digitalOceanManager) GetDownloadKeyFromFileLocation(location string) string {
 	parsedURL, err := url.Parse(location)
 	if err != nil {
-		return "", err
+		m.logger.Errorn("error while parsing location url", obskit.Error(err))
+		return ""
 	}
-	trimedUrl := strings.TrimLeft(parsedURL.Path, "/")
-	if (manager.Config.ForcePathStyle != nil && *manager.Config.ForcePathStyle) || (!strings.Contains(parsedURL.Host, manager.Config.Bucket)) {
-		return strings.TrimPrefix(trimedUrl, fmt.Sprintf(`%s/`, manager.Config.Bucket)), nil
+	trimmedURL := strings.TrimLeft(parsedURL.Path, "/")
+	if (m.config.ForcePathStyle != nil && *m.config.ForcePathStyle) ||
+		(!strings.Contains(parsedURL.Host, m.config.Bucket)) {
+		return strings.TrimPrefix(trimmedURL, fmt.Sprintf(`%s/`, m.config.Bucket))
 	}
-	return trimedUrl, nil
-}
-
-func (manager *digitalOceanManager) getSession() (*session.Session, error) {
-	var region string
-	if manager.Config.Region != nil {
-		region = *manager.Config.Region
-	} else {
-		region = getSpacesLocation(manager.Config.EndPoint)
-	}
-	return session.NewSession(&aws.Config{
-		Region:           aws.String(region),
-		Credentials:      credentials.NewStaticCredentials(manager.Config.AccessKeyID, manager.Config.AccessKey, ""),
-		Endpoint:         aws.String(manager.Config.EndPoint),
-		DisableSSL:       manager.Config.DisableSSL,
-		S3ForcePathStyle: manager.Config.ForcePathStyle,
-	})
+	return trimmedURL
 }
 
 func getSpacesLocation(location string) (region string) {
-	r, _ := regexp.Compile(`\.*.*\.digitaloceanspaces\.com`) // skipcq: GO-S1009
+	r, _ := regexp.Compile(`\.*.*\\.digitaloceanspaces\\.com`)
 	subLocation := r.FindString(location)
 	regionTokens := strings.Split(subLocation, ".")
 	if len(regionTokens) == 3 {
 		region = regionTokens[0]
 	}
 	return region
-}
-
-type digitalOceanManager struct {
-	*baseManager
-	Config *DigitalOceanConfig
-}
-
-func digitalOceanConfig(config map[string]interface{}) *DigitalOceanConfig {
-	var bucketName, prefix, endPoint, accessKeyID, accessKey string
-	var region *string
-	var forcePathStyle, disableSSL *bool
-	if config["bucketName"] != nil {
-		tmp, ok := config["bucketName"].(string)
-		if ok {
-			bucketName = tmp
-		}
-	}
-	if config["prefix"] != nil {
-		tmp, ok := config["prefix"].(string)
-		if ok {
-			prefix = tmp
-		}
-	}
-	if config["endPoint"] != nil {
-		tmp, ok := config["endPoint"].(string)
-		if ok {
-			endPoint = tmp
-		}
-	}
-	if config["accessKeyID"] != nil {
-		tmp, ok := config["accessKeyID"].(string)
-		if ok {
-			accessKeyID = tmp
-		}
-	}
-	if config["accessKey"] != nil {
-		tmp, ok := config["accessKey"].(string)
-		if ok {
-			accessKey = tmp
-		}
-	}
-	if config["region"] != nil {
-		tmp, ok := config["region"].(string)
-		if ok {
-			region = &tmp
-		}
-	}
-	if config["forcePathStyle"] != nil {
-		tmp, ok := config["forcePathStyle"].(bool)
-		if ok {
-			forcePathStyle = &tmp
-		}
-	}
-	if config["disableSSL"] != nil {
-		tmp, ok := config["disableSSL"].(bool)
-		if ok {
-			disableSSL = &tmp
-		}
-	}
-	return &DigitalOceanConfig{
-		Bucket:         bucketName,
-		EndPoint:       endPoint,
-		Prefix:         prefix,
-		AccessKeyID:    accessKeyID,
-		AccessKey:      accessKey,
-		Region:         region,
-		ForcePathStyle: forcePathStyle,
-		DisableSSL:     disableSSL,
-	}
 }
 
 type digitalOceanListSession struct {
@@ -287,50 +292,45 @@ type digitalOceanListSession struct {
 	isTruncated       bool
 }
 
-func (l *digitalOceanListSession) Next() (fileObjects []*FileInfo, err error) {
+func (l *digitalOceanListSession) Next() ([]*FileInfo, error) {
 	manager := l.manager
 	if !l.isTruncated {
-		manager.logger.Debugf("Manager is truncated: %v so returning here", l.isTruncated)
-		return
+		manager.logger.Debugn("Manager is truncated, so returning here", logger.NewBoolField("isTruncated", l.isTruncated))
+		return nil, nil
 	}
-	fileObjects = make([]*FileInfo, 0)
 
-	sess, err := manager.getSession()
+	fileObjects := make([]*FileInfo, 0)
+
+	client, err := manager.getClient(l.ctx)
 	if err != nil {
-		return []*FileInfo{}, fmt.Errorf("error starting Digital Ocean Spaces session: %w", err)
+		return nil, fmt.Errorf("error starting Digital Ocean Spaces session: %w", err)
 	}
 
-	// Create S3 service client
-	svc := s3.New(sess)
+	listObjectsInput := s3.ListObjectsV2Input{
+		Bucket:            aws.String(manager.config.Bucket),
+		Prefix:            aws.String(l.prefix),
+		MaxKeys:           aws.Int32(int32(l.maxItems)),
+		ContinuationToken: l.continuationToken,
+	}
+	if l.startAfter != "" {
+		listObjectsInput.StartAfter = aws.String(l.startAfter)
+	}
 
 	ctx, cancel := context.WithTimeout(l.ctx, manager.getTimeout())
 	defer cancel()
 
-	listObjectsV2Input := s3.ListObjectsV2Input{
-		Bucket:  aws.String(manager.Config.Bucket),
-		Prefix:  aws.String(l.prefix),
-		MaxKeys: &l.maxItems,
-	}
-	// startAfter is to resume a paused task.
-	if l.startAfter != "" {
-		listObjectsV2Input.StartAfter = aws.String(l.startAfter)
-	}
-	if l.continuationToken != nil {
-		listObjectsV2Input.ContinuationToken = l.continuationToken
-	}
-
-	// Get the list of items
-	resp, err := svc.ListObjectsV2WithContext(ctx, &listObjectsV2Input)
+	resp, err := client.ListObjectsV2(ctx, &listObjectsInput)
 	if err != nil {
-		manager.logger.Errorf("Error while listing Digital Ocean Spaces objects: %v", err)
-		return
+		manager.logger.Errorn("Error while listing Digital Ocean Spaces objects", obskit.Error(err))
+		return nil, err
 	}
 	if resp.IsTruncated != nil {
 		l.isTruncated = *resp.IsTruncated
 	}
+	l.isTruncated = *resp.IsTruncated
 	l.continuationToken = resp.NextContinuationToken
 	for _, item := range resp.Contents {
 		fileObjects = append(fileObjects, &FileInfo{*item.Key, *item.LastModified})
 	}
-	return
+	return fileObjects, nil
 }

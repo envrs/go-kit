@@ -12,45 +12,37 @@ import (
 	"sync"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 
 	"github.com/khulnasoft/go-kit/googleutil"
 	"github.com/khulnasoft/go-kit/logger"
-
-	"cloud.google.com/go/storage"
-	"google.golang.org/api/option"
 )
 
 type GCSConfig struct {
-	Bucket         string
-	Prefix         string
-	Credentials    string
-	EndPoint       *string
-	ForcePathStyle *bool
-	DisableSSL     *bool
-	JSONReads      bool
+	Bucket           string
+	Prefix           string
+	Credentials      string
+	EndPoint         *string
+	ForcePathStyle   *bool
+	DisableSSL       *bool
+	JSONReads        bool
+	UploadIfNotExist bool
 
-	uploadIfNotExist bool
-}
-
-type GCSOpt func(*GCSConfig)
-
-func WithGCSUploadIfObjectNotExist(uploadIfNotExist bool) func(*GCSConfig) {
-	return func(c *GCSConfig) {
-		c.uploadIfNotExist = uploadIfNotExist
-	}
+	// AuthMethod googleutil.AuthMethodWorkloadIdentityFederation authenticates through WorkloadIdentity
+	// instead of Credentials.
+	AuthMethod       string
+	WorkloadIdentity googleutil.AWSFederationConfig
 }
 
 // NewGCSManager creates a new file manager for Google Cloud Storage
 func NewGCSManager(
-	config map[string]interface{}, log logger.Logger, defaultTimeout func() time.Duration, opts ...GCSOpt,
-) (*gcsManager, error) {
+	config map[string]any, log logger.Logger, defaultTimeout func() time.Duration,
+) (*GcsManager, error) {
 	conf := gcsConfig(config)
-	for _, opt := range opts {
-		opt(conf)
-	}
-	return &gcsManager{
+	return &GcsManager{
 		baseManager: &baseManager{
 			logger:         log,
 			defaultTimeout: defaultTimeout,
@@ -59,7 +51,7 @@ func NewGCSManager(
 	}, nil
 }
 
-func (m *gcsManager) ListFilesWithPrefix(ctx context.Context, startAfter, prefix string, maxItems int64) ListSession {
+func (m *GcsManager) ListFilesWithPrefix(ctx context.Context, startAfter, prefix string, maxItems int64) ListSession {
 	return &gcsListSession{
 		baseListSession: &baseListSession{
 			ctx:        ctx,
@@ -71,7 +63,10 @@ func (m *gcsManager) ListFilesWithPrefix(ctx context.Context, startAfter, prefix
 	}
 }
 
-func (m *gcsManager) Download(ctx context.Context, output *os.File, key string) error {
+// Download retrieves an object with the given key and writes it to the provided writer.
+// Pass *os.File as output to write the downloaded file on disk.
+func (m *GcsManager) Download(ctx context.Context, output io.WriterAt, key string, opts ...DownloadOption) error {
+	downloadOpts := applyDownloadOptions(opts...)
 	client, err := m.getClient(ctx)
 	if err != nil {
 		return err
@@ -80,19 +75,34 @@ func (m *gcsManager) Download(ctx context.Context, output *os.File, key string) 
 	ctx, cancel := context.WithTimeout(ctx, m.getTimeout())
 	defer cancel()
 
-	rc, err := client.Bucket(m.config.Bucket).Object(key).NewReader(ctx)
+	obj := client.Bucket(m.config.Bucket).Object(key)
+
+	var rc *storage.Reader
+	if downloadOpts.isRangeRequest {
+		length := downloadOpts.length
+		if length <= 0 {
+			length = -1
+		}
+		rc, err = obj.NewRangeReader(ctx, downloadOpts.offset, length)
+	} else {
+		rc, err = obj.NewReader(ctx)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rc.Close() }()
 
-	_, err = io.Copy(output, rc)
+	writer := &writerAtAdapter{w: output}
+	_, err = io.Copy(writer, rc)
 	return err
 }
 
-func (m *gcsManager) Upload(ctx context.Context, file *os.File, prefixes ...string) (UploadedFile, error) {
-	fileName := path.Join(m.config.Prefix, path.Join(prefixes...), path.Base(file.Name()))
+func (m *GcsManager) Upload(ctx context.Context, file *os.File, prefixes ...string) (UploadedFile, error) {
+	objName := path.Join(m.config.Prefix, path.Join(prefixes...), path.Base(file.Name()))
+	return m.UploadReader(ctx, objName, file)
+}
 
+func (m *GcsManager) UploadReader(ctx context.Context, objName string, rdr io.Reader) (UploadedFile, error) {
 	client, err := m.getClient(ctx)
 	if err != nil {
 		return UploadedFile{}, err
@@ -101,29 +111,27 @@ func (m *gcsManager) Upload(ctx context.Context, file *os.File, prefixes ...stri
 	ctx, cancel := context.WithTimeout(ctx, m.getTimeout())
 	defer cancel()
 
-	object := client.Bucket(m.config.Bucket).Object(fileName)
-	if m.config.uploadIfNotExist {
+	object := client.Bucket(m.config.Bucket).Object(objName)
+	if m.config.UploadIfNotExist {
 		object = object.If(storage.Conditions{DoesNotExist: true})
 	}
-	w := object.NewWriter(ctx)
 
-	if _, err := io.Copy(w, file); err != nil {
+	w := object.NewWriter(ctx)
+	if _, err := io.Copy(w, rdr); err != nil {
 		return UploadedFile{}, fmt.Errorf("copying file to writer: %w", err)
 	}
 
 	if err := w.Close(); err != nil {
-		var ge *googleapi.Error
-		if errors.As(err, &ge) && ge.Code == http.StatusPreconditionFailed {
+		if ge, ok := errors.AsType[*googleapi.Error](err); ok && ge.Code == http.StatusPreconditionFailed {
 			return UploadedFile{}, ErrPreConditionFailed
 		}
 		return UploadedFile{}, fmt.Errorf("closing writer: %w", err)
 	}
-	attrs := w.Attrs()
 
-	return UploadedFile{Location: m.objectURL(attrs), ObjectName: fileName}, err
+	return UploadedFile{Location: m.objectURL(w.Attrs()), ObjectName: objName}, err
 }
 
-func (m *gcsManager) Delete(ctx context.Context, keys []string) (err error) {
+func (m *GcsManager) Delete(ctx context.Context, keys []string) error {
 	client, err := m.getClient(ctx)
 	if err != nil {
 		return err
@@ -133,30 +141,31 @@ func (m *gcsManager) Delete(ctx context.Context, keys []string) (err error) {
 	defer cancel()
 
 	for _, key := range keys {
-		if err := client.Bucket(m.config.Bucket).Object(key).Delete(ctx); err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+		err = client.Bucket(m.config.Bucket).Object(key).Delete(ctx)
+		if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 			return err
 		}
 	}
-	return
+	return nil
 }
 
-func (m *gcsManager) Prefix() string {
+func (m *GcsManager) Prefix() string {
 	return m.config.Prefix
 }
 
-func (m *gcsManager) GetObjectNameFromLocation(location string) (string, error) {
+func (m *GcsManager) GetObjectNameFromLocation(location string) (string, error) {
 	splitStr := strings.Split(location, m.config.Bucket)
 	object := strings.TrimLeft(splitStr[len(splitStr)-1], "/")
 	return object, nil
 }
 
-func (m *gcsManager) GetDownloadKeyFromFileLocation(location string) string {
+func (m *GcsManager) GetDownloadKeyFromFileLocation(location string) string {
 	splitStr := strings.Split(location, m.config.Bucket)
 	key := strings.TrimLeft(splitStr[len(splitStr)-1], "/")
 	return key
 }
 
-func (m *gcsManager) objectURL(objAttrs *storage.ObjectAttrs) string {
+func (m *GcsManager) objectURL(objAttrs *storage.ObjectAttrs) string {
 	if m.config.EndPoint != nil && *m.config.EndPoint != "" {
 		endpoint := strings.TrimSuffix(*m.config.EndPoint, "/")
 		return fmt.Sprintf("%s/%s/%s", endpoint, objAttrs.Bucket, objAttrs.Name)
@@ -164,7 +173,7 @@ func (m *gcsManager) objectURL(objAttrs *storage.ObjectAttrs) string {
 	return fmt.Sprintf("https://storage.googleapis.com/%s/%s", objAttrs.Bucket, objAttrs.Name)
 }
 
-func (m *gcsManager) getClient(ctx context.Context) (*storage.Client, error) {
+func (m *GcsManager) getClient(ctx context.Context) (*storage.Client, error) {
 	m.clientMu.Lock()
 	defer m.clientMu.Unlock()
 
@@ -176,11 +185,17 @@ func (m *gcsManager) getClient(ctx context.Context) (*storage.Client, error) {
 	if m.config.EndPoint != nil && *m.config.EndPoint != "" {
 		options = append(options, option.WithEndpoint(*m.config.EndPoint))
 	}
-	if !googleutil.ShouldSkipCredentialsInit(m.config.Credentials) {
-		if err := googleutil.CompatibleGoogleCredentialsJSON([]byte(m.config.Credentials)); err != nil {
+	if m.config.AuthMethod == googleutil.AuthMethodWorkloadIdentityFederation {
+		ts, err := googleutil.AWSFederatedTokenSource(ctx, m.config.WorkloadIdentity, []string{storage.ScopeReadWrite})
+		if err != nil {
 			return m.client, err
 		}
-		options = append(options, option.WithCredentialsJSON([]byte(m.config.Credentials)))
+		options = append(options, option.WithTokenSource(ts))
+	} else if !googleutil.ShouldSkipCredentialsInit(m.config.Credentials) {
+		if err := googleutil.CompatibleServiceAccountJSON([]byte(m.config.Credentials)); err != nil {
+			return m.client, err
+		}
+		options = append(options, option.WithAuthCredentialsJSON(option.ServiceAccount, []byte(m.config.Credentials))) // nolint: staticcheck
 	}
 	if m.config.JSONReads {
 		options = append(options, storage.WithJSONReads())
@@ -194,7 +209,7 @@ func (m *gcsManager) getClient(ctx context.Context) (*storage.Client, error) {
 	return m.client, err
 }
 
-type gcsManager struct {
+type GcsManager struct {
 	*baseManager
 	config *GCSConfig
 
@@ -202,11 +217,11 @@ type gcsManager struct {
 	clientMu sync.Mutex
 }
 
-func gcsConfig(config map[string]interface{}) *GCSConfig {
+func gcsConfig(config map[string]any) *GCSConfig {
 	var bucketName, prefix, credentials string
 	var endPoint *string
 	var forcePathStyle, disableSSL *bool
-	var jsonReads bool
+	var jsonReads, uploadIfNotExist bool
 
 	if config["bucketName"] != nil {
 		tmp, ok := config["bucketName"].(string)
@@ -250,33 +265,53 @@ func gcsConfig(config map[string]interface{}) *GCSConfig {
 			jsonReads = tmp
 		}
 	}
+	if config["uploadIfNotExist"] != nil {
+		tmp, ok := config["uploadIfNotExist"].(bool)
+		if ok {
+			uploadIfNotExist = tmp
+		}
+	}
+	authMethod, _ := config["authMethod"].(string)
+	var workloadIdentity googleutil.AWSFederationConfig
+	workloadIdentity.ProjectNumber, _ = config["workloadIdentityProjectNumber"].(string)
+	workloadIdentity.PoolID, _ = config["workloadIdentityPoolId"].(string)
+	workloadIdentity.ProviderID, _ = config["workloadIdentityProviderId"].(string)
+	workloadIdentity.TargetServiceAccount, _ = config["workloadIdentityTargetServiceAccount"].(string)
+	// injected by the server, not entered by the customer
+	workloadIdentity.WorkspaceID, _ = config["workspaceID"].(string)
+	workloadIdentity.RoleARN, _ = config["workloadIdentityAWSRoleARN"].(string)
+	workloadIdentity.Region, _ = config["workloadIdentityAWSRegion"].(string)
 	return &GCSConfig{
-		Bucket:         bucketName,
-		Prefix:         prefix,
-		Credentials:    credentials,
-		EndPoint:       endPoint,
-		ForcePathStyle: forcePathStyle,
-		DisableSSL:     disableSSL,
-		JSONReads:      jsonReads,
+		Bucket:           bucketName,
+		Prefix:           prefix,
+		Credentials:      credentials,
+		EndPoint:         endPoint,
+		ForcePathStyle:   forcePathStyle,
+		DisableSSL:       disableSSL,
+		JSONReads:        jsonReads,
+		UploadIfNotExist: uploadIfNotExist,
+
+		AuthMethod:       authMethod,
+		WorkloadIdentity: workloadIdentity,
 	}
 }
 
 type gcsListSession struct {
 	*baseListSession
-	manager *gcsManager
+	manager *GcsManager
 
 	Iterator *storage.ObjectIterator
 }
 
-func (l *gcsListSession) Next() (fileObjects []*FileInfo, err error) {
+func (l *gcsListSession) Next() ([]*FileInfo, error) {
 	manager := l.manager
 	maxItems := l.maxItems
-	fileObjects = make([]*FileInfo, 0)
+	fileObjects := make([]*FileInfo, 0)
 
 	// Create GCS storage client
 	client, err := manager.getClient(l.ctx)
 	if err != nil {
-		return
+		return nil, err
 	}
 
 	// Create GCS Bucket handle
@@ -288,13 +323,10 @@ func (l *gcsListSession) Next() (fileObjects []*FileInfo, err error) {
 		})
 	}
 	var attrs *storage.ObjectAttrs
-	for {
-		if maxItems <= 0 {
-			break
-		}
+	for maxItems > 0 {
 		attrs, err = l.Iterator.Next()
-		if err == iterator.Done || err != nil {
-			if err == iterator.Done {
+		if err != nil {
+			if errors.Is(err, iterator.Done) {
 				err = nil
 			}
 			break
@@ -302,5 +334,5 @@ func (l *gcsListSession) Next() (fileObjects []*FileInfo, err error) {
 		fileObjects = append(fileObjects, &FileInfo{attrs.Name, attrs.Updated})
 		maxItems--
 	}
-	return
+	return fileObjects, err
 }

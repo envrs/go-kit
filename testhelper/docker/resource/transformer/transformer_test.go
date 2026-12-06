@@ -7,13 +7,11 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/ory/dockertest/v3"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
 	"github.com/khulnasoft/go-kit/httputil"
-
-	"github.com/ory/dockertest/v3"
-	"github.com/stretchr/testify/require"
-
 	"github.com/khulnasoft/go-kit/testhelper/docker/resource/transformer"
 )
 
