@@ -18,7 +18,7 @@
 <!-- ticket:RUD-2789 -->
 
 - DSN serialization supports query-string embedding of AWS credentials (`secretAccessKey`, session token), which increases accidental secret leakage risk through logs/traces (`sqlconnect/internal/redshift/driver/dsn.go::(*RedshiftConfig).DSN`, `sqlconnect/internal/redshift/driver/dsn.go::parseDSN`).
-- Cleanup command exits via `log.Fatalf` on missing env/connection errors, which can print operational details in CI logs and reduces graceful recovery options (`sqlconnect/cmd/cleanup/cleanup.go::main`).
+- Cleanup command exits via `log.Fatalf` on missing env/connection errors, which can print operational details in CI logs and reduces graceful recovery options (`cmd/cleanup/cleanup.go::main`).
 - README usage examples include inline plaintext password patterns that can normalize unsafe copy/paste practices if consumers reuse samples directly (`README.md` usage sections).
 - SSH tunnel config accepts raw private-key material through JSON/env, so surrounding systems must enforce strict secret redaction and short-lived credentials (`sqlconnect/internal/sshtunnel/config.go::Config`, `.github/workflows/test.yaml` secret env wiring).
 
@@ -33,7 +33,7 @@
 <!-- ticket:RUD-2789 -->
 
 - CI matrix comments out Trino package tests while README still presents Trino as a supported warehouse, creating support-coverage ambiguity (`.github/workflows/test.yaml`, `README.md`).
-- Cleanup binary also comments out Trino cleanup path, reinforcing potential maintenance skew for Trino environments (`sqlconnect/cmd/cleanup/cleanup.go`).
+- Cleanup binary also comments out Trino cleanup path, reinforcing potential maintenance skew for Trino environments (`cmd/cleanup/cleanup.go`).
 - Release workflow uses `package-name: khulnasoft-server`, which appears mismatched for `sqlconnect-go` and may cause release metadata confusion if unintentional (`.github/workflows/release-please.yaml`).
 
 ## INT-7271 — Fabric live-test credential dependency

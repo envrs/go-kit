@@ -51,7 +51,7 @@
 - Fabric integration jobs must fail when `FORCE_RUN_INTEGRATION_TESTS=true` and
   `FABRIC_TEST_ENVIRONMENT_CREDENTIALS` is absent. Wire that secret into both
   `.github/workflows/test.yaml` and `.github/workflows/cleanup-test-schemas.yaml`,
-  and register Fabric in `sqlconnect/cmd/cleanup/cleanup.go` so `tsqlcon_*`
+  and register Fabric in `cmd/cleanup/cleanup.go` so `tsqlcon_*`
   schemas do not accumulate.
 - Optional Fabric REST bootstrap in `sqlconnect/internal/fabric/db.go::NewDB`
   must have a finite default context deadline, and the default client created by
@@ -80,7 +80,7 @@
   bundled into the Fabric driver PR.
 - Empty and unset integration credential environment variables are equivalent:
   forced Fabric integration tests must fail with an explicit credential error,
-  while `sqlconnect/cmd/cleanup/cleanup.go` must skip an unconfigured warehouse
+  while `cmd/cleanup/cleanup.go` must skip an unconfigured warehouse
   and continue cleaning every configured warehouse.
 - `sqlconnect/internal/fabric/db.go::unquoteFabricIdentifier` handles one quoted
   identifier, so it must strip one pair of double quotes and unescape `""`
@@ -94,7 +94,7 @@
   because T-SQL's `[` wildcard could make cleanup over-match and drop unrelated
   tables.
 - Later INT-7271 review superseded the earlier cleanup guidance:
-  `sqlconnect/cmd/cleanup/cleanup.go` must fail when any warehouse credential
+  `cmd/cleanup/cleanup.go` must fail when any warehouse credential
   variable is missing rather than silently skip that warehouse.
 - `sqlconnect/internal/fabric/bootstrap.go` must use
   `singleflight.Group.DoChan` for in-flight request deduplication while each

@@ -31,8 +31,8 @@
 <!-- ticket:RUD-2789 -->
 
 - CI has split responsibilities: `test.yaml` runs matrix integration tests with secrets and coverage upload; `verify.yml` enforces generate/fmt/tidy/lint discipline (`.github/workflows/test.yaml`, `.github/workflows/verify.yml`).
-- The cleanup utility is a separate operational entry point that drops test schemas via environment-provided credentials and bounded concurrency (`sqlconnect/cmd/cleanup/cleanup.go::main`).
-- Repository support messaging and CI coverage are not identical: README lists Trino support, but Trino is commented out of the main test matrix and cleanup list (`README.md`, `.github/workflows/test.yaml`, `sqlconnect/cmd/cleanup/cleanup.go`).
+- The cleanup utility is a separate operational entry point that drops test schemas via environment-provided credentials and bounded concurrency (`cmd/cleanup/cleanup.go::main`).
+- Repository support messaging and CI coverage are not identical: README lists Trino support, but Trino is commented out of the main test matrix and cleanup list (`README.md`, `.github/workflows/test.yaml`, `cmd/cleanup/cleanup.go`).
 
 ## Cross-cutting
 <!-- ticket:RUD-2789 -->
@@ -40,7 +40,7 @@
 - Side-effect factory registration is the core extensibility mechanism, so successful usage depends on import discipline (`sqlconnect/config/config.go`) and on test/entry-point code loading the right packages before calling `sqlconnect.NewDB` (`sqlconnect/db_factory.go::NewDB`, `sqlconnect/internal/*/db.go::init`).
 - The codebase optimizes for shared behavior plus per-dialect override hooks: base SQL command templates (`sqlconnect/internal/base/db.go::SQLCommands`) and mapper customization (`base.WithColumnTypeMappings`, `base.WithJsonRowMapper`) reduce duplication but make legacy toggles a cross-cutting compatibility surface (`sqlconnect/internal/*/legacy_mappings.go`, `README.md`).
 - Integration confidence is secret- and environment-dependent: core behavior is validated mostly through integration-heavy scenarios (`sqlconnect/internal/integration_test/db_integration_test_scenario.go::TestDatabaseScenarios`) and CI secrets wiring (`.github/workflows/test.yaml`), so local/unit-only runs do not exercise most backend contracts.
-- The Trino path shows a recurring doc-vs-automation skew: it is part of public API/config surface (`README.md`, `sqlconnect/internal/trino/config.go`) but is partially excluded from routine automation (`.github/workflows/test.yaml`, `sqlconnect/cmd/cleanup/cleanup.go`).
+- The Trino path shows a recurring doc-vs-automation skew: it is part of public API/config surface (`README.md`, `sqlconnect/internal/trino/config.go`) but is partially excluded from routine automation (`.github/workflows/test.yaml`, `cmd/cleanup/cleanup.go`).
 - Toolchain and release automation constraints are also cross-cutting: Go 1.26 is pinned in module/CI/lint (`go.mod`, `.github/workflows/test.yaml`, `.github/workflows/verify.yml`, `.golangci.yml`) while release metadata currently references `package-name: khulnasoft-server`, which should be validated by maintainers for this repo (`.github/workflows/release-please.yaml`).
 
 ## ACT2-859 — Secure BigQuery caller authentication

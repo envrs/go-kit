@@ -19,7 +19,7 @@
 
 - Public query paths wrap errors with operation context so callers can identify failure stage (`executing query`, `getting column types`, `mapping row`, `iterating rows`) (`sqlconnect/async.go::QueryAsync`, `sqlconnect/async.go::QueryJSONAsync`).
 - Feature capability is represented with sentinel semantics (`ErrNotSupported`), and integration tests branch on that instead of failing universally (`sqlconnect/db.go::ErrNotSupported`, `sqlconnect/internal/integration_test/db_integration_test_scenario.go::TestDatabaseScenarios`).
-- Some operational code paths still use fail-fast process termination (`log.Fatalf`) rather than returned errors; this pattern appears in cleanup tooling but not in library APIs (`sqlconnect/cmd/cleanup/cleanup.go::main`).
+- Some operational code paths still use fail-fast process termination (`log.Fatalf`) rather than returned errors; this pattern appears in cleanup tooling but not in library APIs (`cmd/cleanup/cleanup.go::main`).
 
 ## State and Resource Lifecycle
 <!-- ticket:RUD-2789 -->

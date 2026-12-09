@@ -21,7 +21,7 @@
 - `Makefile`: authoritative local quality commands (`make test`, `make generate`, `make fmt`, `make lint`).
 - `.github/workflows/test.yaml`: integration-heavy CI matrix and coverage flow.
 - `.github/workflows/verify.yml`: deterministic pre-merge checks for module tidiness, generated code, and formatting/lint.
-- `sqlconnect/cmd/cleanup/cleanup.go`: schema cleanup binary used by scheduled CI workflow.
+- `cmd/cleanup/cleanup.go`: schema cleanup binary used by scheduled CI workflow.
 
 ## Representative Dialect Implementations
 <!-- ticket:RUD-2789 -->
