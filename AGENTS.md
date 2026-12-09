@@ -20,10 +20,10 @@ Always run `make lint` after making changes and before committing.
 ## Repository layout
 
 This repository contains multiple Go modules: the root module plus the nested
-modules `sqlconnect/` and `sqlbuilder/` (each with its own `go.mod`). The
-`MODULES` variable in the `Makefile` drives `fmt`, `lint`, `test`, `unit` and
-`sec`, which all run per module; `package=`/`exclude=` apply within each
-module and modules without matching packages are skipped.
+module `sqlconnect/` (with its own `go.mod`). The `MODULES` variable in the
+`Makefile` drives `fmt`, `lint`, `test`, `unit` and `sec`, which all run per
+module; `package=`/`exclude=` apply within each module and modules without
+matching packages are skipped.
 
 In `sqlbuilder/`, tests that need live databases are gated: the
 `dialect/{mysql,postgres,sqlserver}` suites run only when `MYSQL_URI`,

@@ -2,7 +2,7 @@
 set -eu
 
 # Check go.mod/go.sum tidiness for every Go module in the repository
-# (the root module plus nested modules such as sqlconnect and sqlbuilder).
+# (the root module plus nested modules such as sqlconnect).
 
 MODULE_DIRS=$(dirname $(find . -name go.mod -not -path './.tmp/*' -not -path './vendor/*') | sort -u)
 

@@ -3,7 +3,7 @@ GO ?= go
 JOBS ?= 8
 
 # Go modules in this repository: the root module plus nested modules.
-MODULES := . ./sqlconnect ./sqlbuilder
+MODULES := . ./sqlconnect
 
 .DEFAULT_GOAL := help
 

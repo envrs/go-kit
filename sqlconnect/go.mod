@@ -23,7 +23,6 @@ require (
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/google/uuid v1.6.0
 	github.com/khulnasoft/go-kit v0.0.0-00010101000000-000000000000
-	github.com/khulnasoft/go-kit/sqlbuilder v0.0.0-00010101000000-000000000000
 	github.com/lib/pq v1.12.3
 	github.com/microsoft/go-mssqldb v1.11.0
 	github.com/ory/dockertest/v3 v3.12.0
@@ -195,5 +194,3 @@ require (
 )
 
 replace github.com/khulnasoft/go-kit => ../
-
-replace github.com/khulnasoft/go-kit/sqlbuilder => ../sqlbuilder
