@@ -24,7 +24,7 @@ import (
 
 	"github.com/khulnasoft/go-kit/awsutil"
 	"github.com/khulnasoft/go-kit/logger"
-	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
+	obskit "github.com/khulnasoft/go-kit/observability/labels"
 )
 
 type DigitalOceanConfig struct {

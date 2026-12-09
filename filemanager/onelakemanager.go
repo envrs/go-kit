@@ -22,7 +22,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azdatalake/filesystem"
 
 	"github.com/khulnasoft/go-kit/logger"
-	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
+	obskit "github.com/khulnasoft/go-kit/observability/labels"
 )
 
 const (

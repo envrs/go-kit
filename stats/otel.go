@@ -22,7 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/khulnasoft/go-kit/logger"
-	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
+	obskit "github.com/khulnasoft/go-kit/observability/labels"
 	"github.com/khulnasoft/go-kit/stats/internal/otel"
 )
 

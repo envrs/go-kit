@@ -22,7 +22,7 @@ import (
 
 	kitconfig "github.com/khulnasoft/go-kit/config"
 	"github.com/khulnasoft/go-kit/logger"
-	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
+	obskit "github.com/khulnasoft/go-kit/observability/labels"
 )
 
 const (

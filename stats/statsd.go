@@ -13,7 +13,7 @@ import (
 	"gopkg.in/alexcesaro/statsd.v2"
 
 	"github.com/khulnasoft/go-kit/logger"
-	obskit "github.com/khulnasoft/go-kit/observability/go/labels"
+	obskit "github.com/khulnasoft/go-kit/observability/labels"
 )
 
 // statsdStats is the statsd-specific implementation of Stats

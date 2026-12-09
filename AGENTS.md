@@ -80,7 +80,7 @@ Always use go-kit for logging.
 ```go
 import (
     "github.com/khulnasoft/go-kit/logger"
-    obskit "github.com/khulnasoft/go-kit/observability/go/labels"
+    obskit "github.com/khulnasoft/go-kit/observability/labels"
 )
 ```
 
