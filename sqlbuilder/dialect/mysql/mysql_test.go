@@ -524,5 +524,8 @@ func (mt *mysqlTest) TestInsertFromSelect() {
 }
 
 func TestMysqlSuite(t *testing.T) {
+	if os.Getenv("MYSQL_URI") == "" {
+		t.Skip("MYSQL_URI not set; skipping mysql dialect tests")
+	}
 	suite.Run(t, new(mysqlTest))
 }

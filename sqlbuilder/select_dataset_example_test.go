@@ -1,3 +1,5 @@
+//go:build integration
+
 //nolint:lll // sql statements are long
 package sqlbuilder_test
 
@@ -8,7 +10,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
 
 	"github.com/khulnasoft/go-kit/sqlbuilder"
 	"github.com/khulnasoft/go-kit/sqlbuilder/exp"
@@ -41,11 +43,7 @@ func getDB() *sqlbuilder.Database {
 		if dbURI == "" {
 			dbURI = defaultDBURI
 		}
-		uri, err := pq.ParseURL(dbURI)
-		if err != nil {
-			panic(err)
-		}
-		pdb, err := goSQL.Open("postgres", uri)
+		pdb, err := goSQL.Open("postgres", dbURI)
 		if err != nil {
 			panic(err)
 		}

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/khulnasoft/go-kit/sqlbuilder"
@@ -81,11 +81,7 @@ func (pt *postgresTest) SetupSuite() {
 	if dbURI == "" {
 		dbURI = defaultDBURI
 	}
-	uri, err := pq.ParseURL(dbURI)
-	if err != nil {
-		panic(err)
-	}
-	db, err := sql.Open("postgres", uri)
+	db, err := sql.Open("postgres", dbURI)
 	if err != nil {
 		panic(err)
 	}
@@ -513,5 +509,8 @@ func (pt *postgresTest) TestOrderByFunction() {
 }
 
 func TestPostgresSuite(t *testing.T) {
+	if os.Getenv("PG_URI") == "" {
+		t.Skip("PG_URI not set; skipping postgres dialect tests")
+	}
 	suite.Run(t, new(postgresTest))
 }

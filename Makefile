@@ -2,6 +2,9 @@ TEMP_DIR := ./.tmp
 GO ?= go
 JOBS ?= 8
 
+# Go modules in this repository: the root module plus nested modules.
+MODULES := . ./sqlconnect ./sqlbuilder
+
 .DEFAULT_GOAL := help
 
 # Tool versions #################################
@@ -87,8 +90,18 @@ check-licenses:  ## Ensure transitive dependencies are compliant with the curren
 .PHONY: unit
 unit: $(TEMP_DIR)  ## Run unit tests (with coverage)
 	$(call title,Running unit tests)
-	$(TOOL_DIR)/gotestsum --format standard-verbose -- -coverprofile $(TEMP_DIR)/unit-coverage-details.txt ./...
-	@.github/scripts/coverage.py $(COVERAGE_THRESHOLD) $(TEMP_DIR)/unit-coverage-details.txt
+	@status=0; rm -f $(TEMP_DIR)/unit-coverage-*.txt; \
+	for m in $(MODULES); do \
+		name=$$(basename "$$m"); [ "$$m" = "." ] && name=root; \
+		( cd "$$m" && "$(TOOL_DIR)/gotestsum" --format standard-verbose -- -coverprofile "$(CURDIR)/$(TEMP_DIR)/unit-coverage-$$name.txt" ./... ) || status=$$?; \
+	done; \
+	[ $$status -eq 0 ] || exit $$status; \
+	first=1; : > $(TEMP_DIR)/unit-coverage-details.txt; \
+	for f in $(TEMP_DIR)/unit-coverage-*.txt; do \
+		if [ $$first -eq 1 ]; then head -1 "$$f" >> $(TEMP_DIR)/unit-coverage-details.txt; first=0; fi; \
+		grep -v '^mode:' "$$f" >> $(TEMP_DIR)/unit-coverage-details.txt; \
+	done; \
+	.github/scripts/coverage.py $(COVERAGE_THRESHOLD) $(TEMP_DIR)/unit-coverage-details.txt
 
 .PHONY: check-go-mod-tidy
 check-go-mod-tidy:
@@ -96,11 +109,17 @@ check-go-mod-tidy:
 
 .PHONY: test
 test:  ## Run tests; package=<dir> scopes to one package tree, exclude=<regex> skips matching packages
-	@pkgs="$$($(GO) list ./... )"; \
-	if [ -n "$(package)" ]; then pkgs="$$($(GO) list ./$(package)/... )"; fi; \
-	if [ -n "$(exclude)" ]; then pkgs="$$(printf '%s\n' "$$pkgs" | grep -v '$(exclude)')"; fi; \
-	[ -n "$$pkgs" ] || { echo "$(FAIL)No packages matched$(RESET)"; exit 1; }; \
-	$(GO) test -v $$pkgs
+	@status=0; matched=0; \
+	for m in $(MODULES); do \
+		pkgs="$$($(GO) -C "$$m" list ./... 2>/dev/null)"; \
+		if [ -n "$(package)" ]; then pkgs="$$($(GO) -C "$$m" list ./$(package)/... 2>/dev/null)"; fi; \
+		if [ -n "$(exclude)" ]; then pkgs="$$(printf '%s\n' "$$pkgs" | grep -v '$(exclude)')"; fi; \
+		if [ -z "$$pkgs" ]; then echo "Skipping module $$m (no packages matched)"; continue; fi; \
+		matched=1; echo "Testing module $$m"; \
+		$(GO) -C "$$m" test -v $$pkgs || status=$$?; \
+	done; \
+	[ $$matched -eq 1 ] || { echo "$(FAIL)No packages matched$(RESET)"; exit 1; }; \
+	exit $$status
 
 ## Application targets #################################
 
@@ -113,16 +132,31 @@ fmt: $(TEMP_DIR) ## Formats all go files
 .PHONY: sec
 sec: ## Run security checks
 	$(TOOL_DIR)/gitleaks detect .
-	$(TOOL_DIR)/govulncheck $$($(GO) list ./... | grep -v '/testhelper' )
+	@status=0; \
+	for m in $(MODULES); do \
+		pkgs="$$($(GO) -C "$$m" list ./... 2>/dev/null | grep -v '/testhelper')"; \
+		[ -n "$$pkgs" ] || continue; \
+		( cd "$$m" && "$(TOOL_DIR)/govulncheck" $$pkgs ) || status=$$?; \
+	done; \
+	exit $$status
 
 .PHONY: lint
 lint: fmt ## Run linters on all go files
-	$(TOOL_DIR)/golangci-lint run -v
+	@status=0; \
+	for m in $(MODULES); do \
+		echo "Linting module $$m"; \
+		( cd "$$m" && "$(TOOL_DIR)/golangci-lint" run -v ) || status=$$?; \
+	done; \
+	[ $$status -eq 0 ] || exit $$status; \
 	@$(MAKE) sec
 
 .PHONY: lint-fix
 lint-fix: fmt ## Run linters on all go files and fix them
-	$(TOOL_DIR)/golangci-lint run --fix -v
+	@status=0; \
+	for m in $(MODULES); do \
+		( cd "$$m" && "$(TOOL_DIR)/golangci-lint" run --fix -v ) || status=$$?; \
+	done; \
+	[ $$status -eq 0 ] || exit $$status; \
 	@$(MAKE) sec
 
 .PHONY: clean

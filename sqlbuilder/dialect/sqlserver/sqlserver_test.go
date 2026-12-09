@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/denisenkom/go-mssqldb"
+	_ "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/khulnasoft/go-kit/sqlbuilder"
@@ -499,5 +499,8 @@ func (sst *sqlserverTest) TestInsertIgnoreNotSupported() {
 }
 
 func TestSqlServerSuite(t *testing.T) {
+	if os.Getenv("SQLSERVER_URI") == "" {
+		t.Skip("SQLSERVER_URI not set; skipping sqlserver dialect tests")
+	}
 	suite.Run(t, new(sqlserverTest))
 }

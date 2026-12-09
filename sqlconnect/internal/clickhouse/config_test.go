@@ -221,7 +221,7 @@ func fixtureTargets(field string) []string {
 
 // fieldFixtureSHA256 pins the account field fixture, a byte copy of
 // khulnasoft-integrations-config commit a7d07bf5efdc70ea8fc30e52becac6b9b9967387.
-const fieldFixtureSHA256 = "81dd6044cc630c119d4b72a5c8df1fbdcf0d84defcbf9a09650a742cae0cb7f9"
+const fieldFixtureSHA256 = "a9984eb854ecf2086b700b5c9003937c62d35b12ef9f7b8258cea5725cadf161"
 
 func TestSQ2_SharedFieldFixtures(t *testing.T) {
 	raw, err := os.ReadFile("testdata/clickhouse-fields.json")

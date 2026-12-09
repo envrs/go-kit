@@ -1,3 +1,5 @@
+//go:build integration
+
 //nolint:lll // SQL statements are long
 package sqlbuilder_test
 

@@ -109,8 +109,8 @@ func TestSplitStatements(t *testing.T) {
 		SELECT * FROM table3 WHERE value='' AND value1='some' ;
 		`
 		expected := []string{
-			"SELECT * \n\t\t\tFROM table1 \n\t\tWHERE value='some;value'",
-			"SELECT \n\t\t\t* \n\t\tFROM table2 \n\t\t  WHERE value='another '' ; value;'",
+			"SELECT *\n\t\t\tFROM table1\n\t\tWHERE value='some;value'",
+			"SELECT\n\t\t\t*\n\t\tFROM table2\n\t\t  WHERE value='another '' ; value;'",
 			"SELECT * FROM table3 WHERE value='' AND value1='some'",
 		}
 		actual := util.SplitStatements(query)

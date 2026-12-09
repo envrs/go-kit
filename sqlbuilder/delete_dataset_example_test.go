@@ -1,3 +1,5 @@
+//go:build integration
+
 package sqlbuilder_test
 
 import (
