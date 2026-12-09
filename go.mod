@@ -6,6 +6,8 @@ replace github.com/gocql/gocql => github.com/scylladb/gocql v1.14.2
 
 replace github.com/khulnasoft/go-kit/sqlconnect => ./sqlconnect
 
+replace github.com/khulnasoft/go-kit/sqlbuilder => ./sqlbuilder
+
 require (
 	cloud.google.com/go/storage v1.62.3
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3
@@ -217,6 +219,7 @@ require (
 	github.com/jcmturner/goidentity/v6 v6.0.1 // indirect
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
+	github.com/khulnasoft/go-kit/sqlbuilder v0.0.0-00010101000000-000000000000 // indirect
 	github.com/klauspost/asmfmt v1.3.2 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/kr/fs v0.1.0 // indirect
@@ -256,7 +259,6 @@ require (
 	github.com/prometheus/procfs v0.15.1 // indirect
 	github.com/rs/xid v1.6.0 // indirect
 	github.com/rs/zerolog v1.28.0 // indirect
-	github.com/rudderlabs/goqu/v10 v10.3.1 // indirect
 	github.com/sagikazarmark/locafero v0.12.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/go-snakecase v1.2.0 // indirect

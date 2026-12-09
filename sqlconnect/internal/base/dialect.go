@@ -9,7 +9,7 @@ import (
 
 // Dialect is the standard dialect implementation suitable for PostgreSQL and similar databases.
 type Dialect struct {
-	*GoquDialect
+	*SqlbuilderDialect
 }
 
 // QuoteTable quotes a table name

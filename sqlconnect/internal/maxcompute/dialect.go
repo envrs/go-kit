@@ -17,12 +17,12 @@ import (
 // every relation that names none: MaxCompute reads a two-part name as
 // schema.table, so a table with a schema is always quoted in three parts.
 type dialect struct {
-	*base.GoquDialect
+	*base.SqlbuilderDialect
 	project string
 }
 
 func newDialect(project string) dialect {
-	return dialect{GoquDialect: base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions()), project: project}
+	return dialect{SqlbuilderDialect: base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions()), project: project}
 }
 
 // QuoteIdentifier quotes name with backticks. A name holding a backtick, for
@@ -78,7 +78,7 @@ func (d dialect) QueryCondition(identifier, operator string, args ...any) (sqlco
 		}
 		return a
 	})
-	return d.GoquDialect.QueryCondition(identifier, operator, args...)
+	return d.SqlbuilderDialect.QueryCondition(identifier, operator, args...)
 }
 
 // dialectOptions are the options of the standalone dialect.

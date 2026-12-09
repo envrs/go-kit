@@ -17,8 +17,8 @@
 
 - Warehouse drivers: `cloud.google.com/go/bigquery`, `github.com/databricks/databricks-sql-go`, `github.com/go-sql-driver/mysql`, `github.com/lib/pq`, `github.com/snowflakedb/gosnowflake`, `github.com/trinodb/trino-go-client` (`go.mod`).
 - AWS/Redshift data path: `github.com/aws/aws-sdk-go-v2` family plus `service/redshiftdata` (`go.mod`).
-- SQL abstraction and expression building: `github.com/rudderlabs/goqu/v10` (`go.mod`, `sqlconnect/db.go`).
-- JSON config/value helpers heavily used at boundaries: `github.com/tidwall/gjson` and `github.com/tidwall/sjson` (`go.mod`, `internal/redshift/db.go`, `cmd/cleanup/cleanup.go`).
+- SQL abstraction and expression building: `github.com/khulnasoft/go-kit/sqlbuilder` (`go.mod`, `sqlconnect/db.go`).
+- JSON config/value helpers heavily used at boundaries: `github.com/tidwall/gjson` and `github.com/tidwall/sjson` (`go.mod`, `sqlconnect/internal/redshift/db.go`, `cmd/cleanup/cleanup.go`).
 
 ## Tooling, Formatting, and Linting
 <!-- ticket:RUD-2789 -->

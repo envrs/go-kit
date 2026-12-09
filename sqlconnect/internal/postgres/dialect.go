@@ -15,5 +15,5 @@ func init() {
 
 // newDialect creates a new postgres dialect
 func newDialect() sqlconnect.Dialect {
-	return base.Dialect{GoquDialect: base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions())}
+	return base.Dialect{SqlbuilderDialect: base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions())}
 }

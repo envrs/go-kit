@@ -253,9 +253,9 @@ func TestDatabaseScenarios(t *testing.T, warehouse string, configJSON json.RawMe
 		})
 	})
 
-	t.Run("goqu dialect", func(t *testing.T) {
-		table := sqlconnect.NewRelationRef(formatfn("goqu_test"), sqlconnect.WithSchema(schema.Name))
-		ExecuteStatements(t, db, schema.Name, "testdata/goqu-test-seed.sql")
+	t.Run("sqlbuilder dialect", func(t *testing.T) {
+		table := sqlconnect.NewRelationRef(formatfn("sqlbuilder_test"), sqlconnect.WithSchema(schema.Name))
+		ExecuteStatements(t, db, schema.Name, "testdata/sqlbuilder-test-seed.sql")
 
 		const (
 			stringCol = "_string"

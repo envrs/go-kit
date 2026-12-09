@@ -44,8 +44,8 @@ func WithDialect(dialect sqlconnect.Dialect) Option {
 	}
 }
 
-// WithGoquDialect sets the goqu dialect for the client
-func WithGoquDialect(gqd *GoquDialect) Option {
+// WithSqlbuilderDialect sets the sqlbuilder dialect for the client
+func WithSqlbuilderDialect(gqd *SqlbuilderDialect) Option {
 	return func(db *DB) {
 		db.Dialect = &Dialect{gqd}
 	}

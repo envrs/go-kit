@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/rudderlabs/goqu/v10"
+	"github.com/khulnasoft/go-kit/sqlbuilder"
 )
 
 var (
@@ -148,15 +148,15 @@ type (
 		// See [op] package for the list of supported operators
 		QueryCondition(identifier, operator string, args ...any) (Expression, error)
 
-		// ParseGoquExpression converts a goqu Expression to an Expression
-		ParseGoquExpression(goquExpression GoquExpression) (Expression, error)
+		// ParseSqlbuilderExpression converts a sqlbuilder Expression to an Expression
+		ParseSqlbuilderExpression(sqlbuilderExpression SqlbuilderExpression) (Expression, error)
 
 		// Expressions returns the dialect-specific expressions
 		Expressions() Expressions
 	}
 
-	// GoquExpression represents a goqu expression
-	GoquExpression = goqu.Expression
+	// SqlbuilderExpression represents a sqlbuilder expression
+	SqlbuilderExpression = sqlbuilder.Expression
 
 	// Expressions provides dialect-specific expressions
 	Expressions interface {
@@ -176,7 +176,7 @@ type (
 	// Expression represents a dialect-specific expression.
 	// One can get the expression's SQL string by calling [String()] on it.
 	Expression interface {
-		GoquExpression() GoquExpression
+		SqlbuilderExpression() SqlbuilderExpression
 		fmt.Stringer
 	}
 )

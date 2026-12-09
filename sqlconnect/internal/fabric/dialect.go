@@ -8,7 +8,7 @@ import (
 )
 
 func newDialect() sqlconnect.Dialect {
-	return dialect{base.Dialect{GoquDialect: base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions())}}
+	return dialect{base.Dialect{SqlbuilderDialect: base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions())}}
 }
 
 type dialect struct{ base.Dialect }

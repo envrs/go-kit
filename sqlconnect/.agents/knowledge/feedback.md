@@ -31,7 +31,7 @@
   collation; `catalogMetadataQuery` must qualify the same uppercase spelling,
   and `ListCatalogs` must exclude the system `master` database.
 - `sqlconnect/internal/fabric/dialect.go::newDialect` must use the shared
-  `base.NewGoquDialect` with `QuoteIdentifiers=false`. `QueryCondition` callers
+  `base.NewSqlbuilderDialect` with `QuoteIdentifiers=false`. `QueryCondition` callers
   supply identifiers and expressions already formatted for the warehouse, so a
   Fabric-specific auto-quoting override changes the established API contract.
 - `base.Expressions.CurrentDate` lets Fabric render `inlast` relative to
@@ -86,7 +86,7 @@
   identifier, so it must strip one pair of double quotes and unescape `""`
   directly. Calling `base.ParseRelationRef` incorrectly treats dots inside
   schema and table names as qualification separators.
-- Fabric's goqu dialect must retain six fractional-second digits for `datetime2`
+- Fabric's sqlbuilder dialect must retain six fractional-second digits for `datetime2`
   comparisons. Final live-review guidance requires
   `sqlconnect/internal/fabric/db.go::ListTables` to treat `WithPrefix` literally:
   escape `~`, `%`, `_`, and `[` with `~`, emit `ESCAPE '~'`, then append the

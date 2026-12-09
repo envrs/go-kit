@@ -11,11 +11,11 @@ import (
 
 // newDialect returns a BigQuery dialect
 func newDialect() sqlconnect.Dialect {
-	return dialect{base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions())}
+	return dialect{base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions())}
 }
 
 type dialect struct {
-	*base.GoquDialect
+	*base.SqlbuilderDialect
 }
 
 var (

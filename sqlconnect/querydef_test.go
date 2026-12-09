@@ -49,7 +49,7 @@ func TestQueryDef(t *testing.T) {
 }
 
 type testDialect struct {
-	*base.GoquDialect
+	*base.SqlbuilderDialect
 }
 
 func (d testDialect) FormatTableName(name string) string {

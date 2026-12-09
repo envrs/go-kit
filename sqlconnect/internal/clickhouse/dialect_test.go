@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rudderlabs/goqu/v10"
-	"github.com/rudderlabs/goqu/v10/exp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/khulnasoft/go-kit/sqlbuilder"
+	"github.com/khulnasoft/go-kit/sqlbuilder/exp"
 	"github.com/khulnasoft/go-kit/sqlconnect"
 )
 
@@ -96,49 +96,49 @@ func TestInlast_CheckedArithmeticAndUnsafeNodes(t *testing.T) {
 	e, err := d.QueryCondition("c", "inlast", math.MaxInt, "day")
 	require.NoError(t, err, "MaxInt negates safely")
 	require.Contains(t, e.String(), fmt.Sprintf("-%d", math.MaxInt))
-	x, _ := newDialect().GoquDialect.ParseGoquExpression(goqu.I("x`y")) // the base parser does not validate
+	x, _ := newDialect().SqlbuilderDialect.ParseSqlbuilderExpression(sqlbuilder.I("x`y")) // the base parser does not validate
 	_, err = d.QueryCondition("c", "eq", x)
 	requireCode(t, err, "CH_INVALID_IDENTIFIER")
-	_, err = d.ParseGoquExpression(goqu.I("db.t\\x"))
+	_, err = d.ParseSqlbuilderExpression(sqlbuilder.I("db.t\\x"))
 	requireCode(t, err, "CH_INVALID_IDENTIFIER")
 }
 
 // TestWalkIdentifiers_NestedNodes checks that identifiers nested in every
-// supported goqu node are validated, and that nodes the walker cannot inspect
+// supported sqlbuilder node are validated, and that nodes the walker cannot inspect
 // are refused rather than rendered unchecked.
 func TestWalkIdentifiers_NestedNodes(t *testing.T) {
 	d, _ := sqlconnect.NewDialect("clickhouse", nil)
-	bad := goqu.C("a`b")
-	for name, e := range map[string]goqu.Expression{
-		"and":       goqu.And(goqu.C("ok").Eq(1), bad.Eq(1)),
-		"alias":     goqu.C("ok").As("x`y"),
-		"func":      goqu.Func("lower", bad),
-		"cast":      goqu.Cast(bad, "String"),
-		"literal":   goqu.L("? + 1", bad),
-		"range":     goqu.C("ok").Between(goqu.Range(1, bad)),
-		"in":        goqu.C("ok").In(1, bad),
-		"ex":        goqu.Ex{"a`b": 1},
-		"exValue":   goqu.Ex{"ok": bad},
-		"exOr":      goqu.ExOr{"a\\b": 1},
-		"case":      goqu.Case().When(bad.Eq(1), 1),
-		"caseElse":  goqu.Case().When(goqu.C("ok").Eq(1), 1).Else(bad),
-		"order":     goqu.Func("f", bad.Asc()),
-		"table":     goqu.T("t`x").Col("c"),
-		"schema":    goqu.S("s\x00").Table("t"),
+	bad := sqlbuilder.C("a`b")
+	for name, e := range map[string]sqlbuilder.Expression{
+		"and":       sqlbuilder.And(sqlbuilder.C("ok").Eq(1), bad.Eq(1)),
+		"alias":     sqlbuilder.C("ok").As("x`y"),
+		"func":      sqlbuilder.Func("lower", bad),
+		"cast":      sqlbuilder.Cast(bad, "String"),
+		"literal":   sqlbuilder.L("? + 1", bad),
+		"range":     sqlbuilder.C("ok").Between(sqlbuilder.Range(1, bad)),
+		"in":        sqlbuilder.C("ok").In(1, bad),
+		"ex":        sqlbuilder.Ex{"a`b": 1},
+		"exValue":   sqlbuilder.Ex{"ok": bad},
+		"exOr":      sqlbuilder.ExOr{"a\\b": 1},
+		"case":      sqlbuilder.Case().When(bad.Eq(1), 1),
+		"caseElse":  sqlbuilder.Case().When(sqlbuilder.C("ok").Eq(1), 1).Else(bad),
+		"order":     sqlbuilder.Func("f", bad.Asc()),
+		"table":     sqlbuilder.T("t`x").Col("c"),
+		"schema":    sqlbuilder.S("s\x00").Table("t"),
 		"bitwise":   bad.BitwiseAnd(1),
-		"window":    goqu.Func("row_number").Over(goqu.W().PartitionBy(bad)),
-		"windowOrd": goqu.Func("row_number").Over(goqu.W().OrderBy(bad.Asc())),
+		"window":    sqlbuilder.Func("row_number").Over(sqlbuilder.W().PartitionBy(bad)),
+		"windowOrd": sqlbuilder.Func("row_number").Over(sqlbuilder.W().OrderBy(bad.Asc())),
 	} {
-		_, err := d.ParseGoquExpression(e)
+		_, err := d.ParseSqlbuilderExpression(e)
 		require.Error(t, err, name)
 		requireCode(t, err, "CH_INVALID_IDENTIFIER")
 		_, err = d.QueryCondition("c", "eq", e)
 		require.Error(t, err, name)
 	}
-	_, err := d.ParseGoquExpression(goqu.From("t").Select("a`b"))
+	_, err := d.ParseSqlbuilderExpression(sqlbuilder.From("t").Select("a`b"))
 	requireCode(t, err, "CH_QUERY_INVALID")
 
-	ok, err := d.ParseGoquExpression(goqu.And(goqu.I("db.t.c").Eq(1), goqu.Func("lower", goqu.C("x")).Eq("y")))
+	ok, err := d.ParseSqlbuilderExpression(sqlbuilder.And(sqlbuilder.I("db.t.c").Eq(1), sqlbuilder.Func("lower", sqlbuilder.C("x")).Eq("y")))
 	require.NoError(t, err)
 	require.Equal(t, "((`db`.`t`.`c` = 1) AND (lower(`x`) = 'y'))", ok.String())
 
@@ -190,19 +190,19 @@ func (failingValuer) Value() (driver.Value, error) { return nil, errors.New("sen
 func TestWalkIdentifiers_PointersAndBoundedErrors(t *testing.T) {
 	d, _ := sqlconnect.NewDialect("clickhouse", nil)
 	x := d.Expressions()
-	bad := goqu.C("a`b")
+	bad := sqlbuilder.C("a`b")
 	ptrSlice := &[]any{bad}
 	ptrPtr := &ptrSlice
 	for name, call := range map[string]func() error{
 		"condition":      func() error { _, err := d.QueryCondition("c", "in", ptrSlice); return err },
 		"conditionPtr2":  func() error { _, err := d.QueryCondition("c", "eq", ptrPtr); return err },
 		"conditionArray": func() error { _, err := d.QueryCondition("c", "in", [1]any{bad}); return err },
-		"parse":          func() error { _, err := d.ParseGoquExpression(goqu.C("ok").In(ptrSlice)); return err },
+		"parse":          func() error { _, err := d.ParseSqlbuilderExpression(sqlbuilder.C("ok").In(ptrSlice)); return err },
 		"literal":        func() error { _, err := x.Literal("?", ptrSlice); return err },
 		"timestampAdd":   func() error { _, err := x.TimestampAdd(ptrSlice, 1, "day"); return err },
 		"dateAdd":        func() error { _, err := x.DateAdd(ptrSlice, 1, "day"); return err },
-		"opKey":          func() error { _, err := d.ParseGoquExpression(goqu.Ex{"ok": exp.Op{"a`b": 1}}); return err },
-		"funcName":       func() error { _, err := d.ParseGoquExpression(goqu.Func("f(1) FROM t --", 1)); return err },
+		"opKey":          func() error { _, err := d.ParseSqlbuilderExpression(sqlbuilder.Ex{"ok": exp.Op{"a`b": 1}}); return err },
+		"funcName":       func() error { _, err := d.ParseSqlbuilderExpression(sqlbuilder.Func("f(1) FROM t --", 1)); return err },
 	} {
 		err := call()
 		require.Error(t, err, name)
@@ -218,7 +218,7 @@ func TestWalkIdentifiers_PointersAndBoundedErrors(t *testing.T) {
 			return err
 		},
 		"valuer":      func() error { _, err := d.QueryCondition("c", "eq", failingValuer{}); return err },
-		"valuerParse": func() error { _, err := d.ParseGoquExpression(goqu.C("c").Eq(failingValuer{})); return err },
+		"valuerParse": func() error { _, err := d.ParseSqlbuilderExpression(sqlbuilder.C("c").Eq(failingValuer{})); return err },
 		"operator":    func() error { _, err := d.QueryCondition("c", "sentinel-secret", 1); return err },
 		"unit":        func() error { _, err := d.QueryCondition("c", "inlast", 1, "sentinel-secret"); return err },
 		"tsUnit":      func() error { _, err := x.TimestampAdd("now()", 1, "sentinel-secret"); return err },
@@ -238,23 +238,32 @@ type exprValuer struct{ v any }
 
 func (e exprValuer) Value() (driver.Value, error) { return e.v, nil }
 
-// TestWalkIdentifiers_CastsValuersUnsigned covers text that Goqu writes
+// TestWalkIdentifiers_CastsValuersUnsigned covers text that Sqlbuilder writes
 // verbatim or converts on its own: cast types, Valuer results and unsigned values.
 func TestWalkIdentifiers_CastsValuersUnsigned(t *testing.T) {
 	d, _ := sqlconnect.NewDialect("clickhouse", nil)
 	x := d.Expressions()
 	for name, call := range map[string]func() error{
 		"castInjection": func() error {
-			_, err := d.QueryCondition("c", "eq", goqu.Cast(goqu.C("other"), "String) OR 1=1 OR (1"))
+			_, err := d.QueryCondition("c", "eq", sqlbuilder.Cast(sqlbuilder.C("other"), "String) OR 1=1 OR (1"))
 			return err
 		},
-		"castQuote":       func() error { _, err := d.ParseGoquExpression(goqu.Cast(goqu.C("o"), "Enum8('a' = 1)")); return err },
-		"castComment":     func() error { _, err := d.ParseGoquExpression(goqu.Cast(goqu.C("o"), "String --")); return err },
-		"valuerExpr":      func() error { _, err := d.QueryCondition("c", "eq", exprValuer{goqu.C("a`b")}); return err },
-		"valuerStruct":    func() error { _, err := d.QueryCondition("c", "eq", exprValuer{struct{}{}}); return err },
-		"valuerNested":    func() error { _, err := d.ParseGoquExpression(goqu.C("c").Eq(exprValuer{int64(1)})); return err },
-		"valuerLiteral":   func() error { _, err := x.Literal("?", exprValuer{goqu.C("a`b")}); return err },
-		"valuerTimestamp": func() error { _, err := x.TimestampAdd(exprValuer{goqu.C("a`b")}, 1, "day"); return err },
+		"castQuote": func() error {
+			_, err := d.ParseSqlbuilderExpression(sqlbuilder.Cast(sqlbuilder.C("o"), "Enum8('a' = 1)"))
+			return err
+		},
+		"castComment": func() error {
+			_, err := d.ParseSqlbuilderExpression(sqlbuilder.Cast(sqlbuilder.C("o"), "String --"))
+			return err
+		},
+		"valuerExpr":   func() error { _, err := d.QueryCondition("c", "eq", exprValuer{sqlbuilder.C("a`b")}); return err },
+		"valuerStruct": func() error { _, err := d.QueryCondition("c", "eq", exprValuer{struct{}{}}); return err },
+		"valuerNested": func() error {
+			_, err := d.ParseSqlbuilderExpression(sqlbuilder.C("c").Eq(exprValuer{int64(1)}))
+			return err
+		},
+		"valuerLiteral":   func() error { _, err := x.Literal("?", exprValuer{sqlbuilder.C("a`b")}); return err },
+		"valuerTimestamp": func() error { _, err := x.TimestampAdd(exprValuer{sqlbuilder.C("a`b")}, 1, "day"); return err },
 		"uintAboveInt64":  func() error { _, err := d.QueryCondition("id", "eq", uint64(math.MaxInt64)+1); return err },
 		"uintMax":         func() error { _, err := d.QueryCondition("id", "eq", uint64(math.MaxUint64)); return err },
 		"uintInSlice":     func() error { _, err := d.QueryCondition("id", "in", 1, uint(math.MaxUint)); return err },
@@ -271,7 +280,7 @@ func TestWalkIdentifiers_CastsValuersUnsigned(t *testing.T) {
 			return d.QueryCondition("c", "eq", sql.NullString{String: "x", Valid: true})
 		},
 		"CAST(`o` AS Nullable(Decimal(18, 4)))": func() (sqlconnect.Expression, error) {
-			return d.ParseGoquExpression(goqu.Cast(goqu.C("o"), "Nullable(Decimal(18, 4))"))
+			return d.ParseSqlbuilderExpression(sqlbuilder.Cast(sqlbuilder.C("o"), "Nullable(Decimal(18, 4))"))
 		},
 	} {
 		e, err := call()
@@ -285,7 +294,7 @@ func TestWalkIdentifiers_CastsValuersUnsigned(t *testing.T) {
 
 type byteValuer uint8
 
-func (b byteValuer) Value() (driver.Value, error) { return goqu.C("a` OR 1=1 --"), nil }
+func (b byteValuer) Value() (driver.Value, error) { return sqlbuilder.C("a` OR 1=1 --"), nil }
 
 type countingValuer struct {
 	s     string
@@ -313,7 +322,7 @@ func TestWalkIdentifiers_NamedByteSlices(t *testing.T) {
 	require.Equal(t, "(`c` = 'x')", e.String())
 }
 
-// TestWalkIdentifiers_InvalidUTF8 covers values that Goqu would render with
+// TestWalkIdentifiers_InvalidUTF8 covers values that Sqlbuilder would render with
 // U+FFFD in place of each invalid byte, so the server would compare against a
 // different value than the caller passed.
 func TestWalkIdentifiers_InvalidUTF8(t *testing.T) {

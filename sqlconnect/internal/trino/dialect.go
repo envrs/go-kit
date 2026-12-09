@@ -12,11 +12,11 @@ import (
 // newDialect returns a Trino dialect for identifier handling without requiring a DB connection.
 // This is useful for SQL generation where you need proper identifier quoting and normalization.
 func newDialect() sqlconnect.Dialect {
-	return dialect{base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions())}
+	return dialect{base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions())}
 }
 
 type dialect struct {
-	*base.GoquDialect
+	*base.SqlbuilderDialect
 }
 
 // QuoteTable quotes a table name

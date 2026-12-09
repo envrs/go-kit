@@ -14,9 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rudderlabs/goqu/v10"
-	"github.com/rudderlabs/goqu/v10/exp"
-
+	"github.com/khulnasoft/go-kit/sqlbuilder"
+	"github.com/khulnasoft/go-kit/sqlbuilder/exp"
 	"github.com/khulnasoft/go-kit/sqlconnect"
 	"github.com/khulnasoft/go-kit/sqlconnect/internal/base"
 	"github.com/khulnasoft/go-kit/sqlconnect/internal/cherr"
@@ -32,10 +31,10 @@ func init() {
 }
 
 // dialect preserves identifier case: ClickHouse identifiers are case sensitive.
-type dialect struct{ *base.GoquDialect }
+type dialect struct{ *base.SqlbuilderDialect }
 
 func newDialect() dialect {
-	return dialect{base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions())}
+	return dialect{base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions())}
 }
 
 var functionName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -150,7 +149,7 @@ func splitReference(s string) ([]string, error) {
 	}
 }
 
-// validateIdentifier refuses the characters that Goqu would write unescaped
+// validateIdentifier refuses the characters that Sqlbuilder would write unescaped
 // between backticks.
 func validateIdentifier(s string) error {
 	if s == "" || strings.ContainsAny(s, "`\\\x00") {
@@ -159,13 +158,13 @@ func validateIdentifier(s string) error {
 	return nil
 }
 
-// goquWrapper is a sqlconnect.Expression built by any dialect.
-type goquWrapper interface {
-	GoquExpression() goqu.Expression
+// sqlbuilderWrapper is a sqlconnect.Expression built by any dialect.
+type sqlbuilderWrapper interface {
+	SqlbuilderExpression() sqlbuilder.Expression
 }
 
 // walkIdentifiers calls check on every identifier text inside e and returns
-// the first error. A Goqu node the walker cannot inspect, such as a subquery
+// the first error. A Sqlbuilder node the walker cannot inspect, such as a subquery
 // dataset rendered by its own dialect, is refused.
 func walkIdentifiers(e any, check func(string) error) error {
 	part := func(s string) error {
@@ -177,8 +176,8 @@ func walkIdentifiers(e any, check func(string) error) error {
 	switch v := e.(type) {
 	case nil:
 		return nil
-	case goquWrapper:
-		return walkIdentifiers(v.GoquExpression(), check)
+	case sqlbuilderWrapper:
+		return walkIdentifiers(v.SqlbuilderExpression(), check)
 	case exp.IdentifierExpression:
 		if err := part(v.GetSchema()); err != nil {
 			return err
@@ -218,7 +217,7 @@ func walkIdentifiers(e any, check func(string) error) error {
 		}
 		return walkIdentifiers(v.End(), check)
 	case exp.CastExpression:
-		// Goqu writes the cast type text verbatim.
+		// Sqlbuilder writes the cast type text verbatim.
 		if !isCastType(v.Type().Literal()) {
 			return cherr.New(cherr.CodeQueryInvalid, "cast", "a cast type must use letters, digits, underscores, commas, spaces and balanced parentheses")
 		}
@@ -229,7 +228,7 @@ func walkIdentifiers(e any, check func(string) error) error {
 	case exp.LiteralExpression:
 		return walkIdentifiers(v.Args(), check)
 	case exp.SQLFunctionExpression:
-		// Goqu writes the function name without quotes or escaping.
+		// Sqlbuilder writes the function name without quotes or escaping.
 		if !functionName.MatchString(v.Name()) {
 			return cherr.New(cherr.CodeInvalidIdentifier, "function", "a function name must use letters, digits and underscores")
 		}
@@ -319,16 +318,16 @@ func walkIdentifiers(e any, check func(string) error) error {
 	return walkValue(e, check)
 }
 
-// walkValue admits the plain values that Goqu renders as escaped literals and
+// walkValue admits the plain values that Sqlbuilder renders as escaped literals and
 // walks through pointers, slices and arrays, which can carry nested nodes.
-// Any other kind, such as a struct or a map, is refused: Goqu would format it
+// Any other kind, such as a struct or a map, is refused: Sqlbuilder would format it
 // with its field values, and the walker cannot see inside it.
 func walkValue(e any, check func(string) error) error {
 	switch e.(type) {
 	case time.Time, *time.Time:
 		return nil
 	case driver.Valuer:
-		// Goqu calls Value again at render time, so a checked result could
+		// Sqlbuilder calls Value again at render time, so a checked result could
 		// differ from the rendered one. The entry points resolve top-level
 		// arguments once (see resolveValuers); a nested Valuer is refused.
 		return cherr.New(cherr.CodeQueryInvalid, "expression", "resolve a driver.Valuer to a plain value before building the expression")
@@ -342,7 +341,7 @@ func walkValue(e any, check func(string) error) error {
 		reflect.Float32, reflect.Float64:
 		return nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		// Goqu converts unsigned values through int64.
+		// Sqlbuilder converts unsigned values through int64.
 		if rv.Uint() > math.MaxInt64 {
 			return cherr.New(cherr.CodeQueryInvalid, "expression", "an unsigned value exceeds the Int64 range: pass it as a string")
 		}
@@ -369,7 +368,7 @@ func walkValue(e any, check func(string) error) error {
 	return cherr.New(cherr.CodeQueryInvalid, "expression", "the driver cannot render a value of kind "+rv.Kind().String())
 }
 
-// checkUTF8 refuses a value that is not valid UTF-8. Goqu writes a string
+// checkUTF8 refuses a value that is not valid UTF-8. Sqlbuilder writes a string
 // or []byte literal rune by rune, so each invalid byte would reach the server
 // as U+FFFD and the statement would match a different value.
 func checkUTF8(valid bool) error {
@@ -431,7 +430,7 @@ func resolveValuers(args []any) ([]any, error) {
 	return out, nil
 }
 
-// walkExMap checks the column keys and values of a goqu.Ex or goqu.ExOr map.
+// walkExMap checks the column keys and values of a sqlbuilder.Ex or sqlbuilder.ExOr map.
 func walkExMap[M ~map[string]any](m M, check func(string) error) error {
 	for k, val := range m {
 		if err := check(k); err != nil {
@@ -444,7 +443,7 @@ func walkExMap[M ~map[string]any](m M, check func(string) error) error {
 	return nil
 }
 
-// QueryCondition checks the identifier and every Goqu node in the arguments
+// QueryCondition checks the identifier and every Sqlbuilder node in the arguments
 // before it renders. The base engine checks neither.
 func (d dialect) QueryCondition(identifier, operator string, args ...any) (sqlconnect.Expression, error) {
 	if err := validateIdentifier(identifier); err != nil {
@@ -460,7 +459,7 @@ func (d dialect) QueryCondition(identifier, operator string, args ...any) (sqlco
 	if strings.EqualFold(operator, "inlast") {
 		return d.inlast(identifier, args...)
 	}
-	return bounded(d.GoquDialect.QueryCondition(identifier, operator, args...))
+	return bounded(d.SqlbuilderDialect.QueryCondition(identifier, operator, args...))
 }
 
 // inlast checks the negation and the week multiplication that the base engine
@@ -487,7 +486,7 @@ func (d dialect) inlast(identifier string, args ...any) (sqlconnect.Expression, 
 	default:
 		return nil, cherr.New(cherr.CodeQueryInvalid, "inlast", "inlast accepts the units day, week, month and year")
 	}
-	return bounded(d.GoquDialect.ParseGoquExpression(goqu.C(identifier).Gte(goqu.L(fmt.Sprintf("dateAdd(%s, %d, today())", unit, -n)))))
+	return bounded(d.SqlbuilderDialect.ParseSqlbuilderExpression(sqlbuilder.C(identifier).Gte(sqlbuilder.L(fmt.Sprintf("dateAdd(%s, %d, today())", unit, -n)))))
 }
 
 func errIntervalOverflow() error {
@@ -502,15 +501,15 @@ func checkedWeeks(n int, unit string) error {
 	return nil
 }
 
-// ParseGoquExpression checks every identifier node before it renders.
-func (d dialect) ParseGoquExpression(e sqlconnect.GoquExpression) (sqlconnect.Expression, error) {
+// ParseSqlbuilderExpression checks every identifier node before it renders.
+func (d dialect) ParseSqlbuilderExpression(e sqlconnect.SqlbuilderExpression) (sqlconnect.Expression, error) {
 	if err := walkIdentifiers(e, validateIdentifier); err != nil {
 		return nil, err
 	}
-	return bounded(d.GoquDialect.ParseGoquExpression(e))
+	return bounded(d.SqlbuilderDialect.ParseSqlbuilderExpression(e))
 }
 
-// bounded replaces a base or Goqu error with a fixed adapter error. Their text
+// bounded replaces a base or Sqlbuilder error with a fixed adapter error. Their text
 // can hold the caller's values, for example a struct formatted with %+v.
 func bounded(e sqlconnect.Expression, err error) (sqlconnect.Expression, error) {
 	if err == nil {
@@ -525,7 +524,7 @@ func bounded(e sqlconnect.Expression, err error) (sqlconnect.Expression, error) 
 // Expressions returns the dialect itself so that the checked methods apply.
 func (d dialect) Expressions() sqlconnect.Expressions { return d }
 
-// TimestampAdd checks the week conversion and the Goqu nodes in the value.
+// TimestampAdd checks the week conversion and the Sqlbuilder nodes in the value.
 func (d dialect) TimestampAdd(timeValue any, interval int, unit string) (sqlconnect.Expression, error) {
 	if err := checkedWeeks(interval, unit); err != nil {
 		return nil, err
@@ -534,10 +533,10 @@ func (d dialect) TimestampAdd(timeValue any, interval int, unit string) (sqlconn
 	if err != nil {
 		return nil, err
 	}
-	return bounded(d.GoquDialect.TimestampAdd(timeValue, interval, unit))
+	return bounded(d.SqlbuilderDialect.TimestampAdd(timeValue, interval, unit))
 }
 
-// DateAdd checks the week conversion and the Goqu nodes in the value.
+// DateAdd checks the week conversion and the Sqlbuilder nodes in the value.
 func (d dialect) DateAdd(dateValue any, interval int, unit string) (sqlconnect.Expression, error) {
 	if err := checkedWeeks(interval, unit); err != nil {
 		return nil, err
@@ -546,10 +545,10 @@ func (d dialect) DateAdd(dateValue any, interval int, unit string) (sqlconnect.E
 	if err != nil {
 		return nil, err
 	}
-	return bounded(d.GoquDialect.DateAdd(dateValue, interval, unit))
+	return bounded(d.SqlbuilderDialect.DateAdd(dateValue, interval, unit))
 }
 
-// resolveTimeValue resolves a driver.Valuer once and checks the Goqu nodes in
+// resolveTimeValue resolves a driver.Valuer once and checks the Sqlbuilder nodes in
 // the result. The base engine renders a string argument as raw SQL, which is
 // the contract for a direct string. A string from a Valuer is data, so it
 // renders as an escaped literal that ClickHouse parses as a timestamp.
@@ -564,12 +563,12 @@ func resolveTimeValue(v any) (any, error) {
 		return nil, err
 	}
 	if s, ok := v.(string); ok && fromValuer {
-		return goqu.L("parseDateTime64BestEffort(?, 9, 'UTC')", s), nil
+		return sqlbuilder.L("parseDateTime64BestEffort(?, 9, 'UTC')", s), nil
 	}
 	return v, nil
 }
 
-// Literal checks the Goqu nodes in the arguments. The SQL text itself is raw by contract.
+// Literal checks the Sqlbuilder nodes in the arguments. The SQL text itself is raw by contract.
 func (d dialect) Literal(sql string, args ...any) (sqlconnect.Expression, error) {
 	args, err := resolveValuers(args)
 	if err != nil {
@@ -578,5 +577,5 @@ func (d dialect) Literal(sql string, args ...any) (sqlconnect.Expression, error)
 	if err := walkIdentifiers(args, validateIdentifier); err != nil {
 		return nil, err
 	}
-	return bounded(d.GoquDialect.Literal(sql, args...))
+	return bounded(d.SqlbuilderDialect.Literal(sql, args...))
 }

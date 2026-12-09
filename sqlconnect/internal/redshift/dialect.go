@@ -12,13 +12,13 @@ import (
 // newDialect returns a Redshift dialect
 func newDialect(config DialectConfig) sqlconnect.Dialect {
 	return dialect{
-		GoquDialect:   base.NewGoquDialect(DatabaseType, GoquDialectOptions(), GoquExpressions()),
-		caseSensitive: config.EnableCaseSensitiveIdentifier,
+		SqlbuilderDialect: base.NewSqlbuilderDialect(DatabaseType, SqlbuilderDialectOptions(), SqlbuilderExpressions()),
+		caseSensitive:     config.EnableCaseSensitiveIdentifier,
 	}
 }
 
 type dialect struct {
-	*base.GoquDialect
+	*base.SqlbuilderDialect
 	caseSensitive bool
 }
 
