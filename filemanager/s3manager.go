@@ -282,6 +282,7 @@ func (m *S3Manager) getClient(ctx context.Context) (*s3.Client, error) {
 			)
 			// Failed to get Region probably due to VPC restrictions
 			// Will proceed to try with AccessKeyID and AccessKey
+			region = m.config.RegionHint
 		}
 		m.config.Region = aws.String(region)
 		m.sessionConfig.Region = region
