@@ -44,6 +44,10 @@ SUCCESS := $(BOLD)$(GREEN)
 FAIL := $(BOLD)$(RED)
 
 TOOL_DIR := $(CURDIR)/$(TEMP_DIR)
+TOOL_STAMP := $(TEMP_DIR)/.tools-installed
+
+# Tools installed into .tmp (e.g. mockgen for go generate) must be on PATH.
+export PATH := $(TOOL_DIR):$(PATH)
 
 define title
 	@printf "$(TITLE)%s$(RESET)\n" "$(1)"
@@ -67,12 +71,16 @@ $(TEMP_DIR):
 	mkdir -p $@
 
 .PHONY: bootstrap-tools
-bootstrap-tools: $(TEMP_DIR) ## Install all project tools into ./.tmp
+bootstrap-tools: $(TOOL_STAMP) ## Install all project tools into ./.tmp
+	@:
+
+$(TOOL_STAMP): $(TEMP_DIR) ## Install all project tools into ./.tmp
 	curl -sSfL https://raw.githubusercontent.com/khulnasoft/go-licenses/master/golicenses.sh | sh -s -- -b $(TOOL_DIR)/ $(GOLICENSES_VERSION)
 	printf '%s\n' $(GO_TOOLS) | xargs -P $(JOBS) -I{} env GOBIN=$(TOOL_DIR) $(GO) install {}
+	@touch $@
 
 .PHONY: generate
-generate: $(TEMP_DIR)  ## Generate code
+generate: bootstrap-tools ## Generate code
 	$(call title,Generating code)
 	$(TOOL_DIR)/gofumpt -l -w .
 	$(GO) generate ./...
@@ -81,14 +89,14 @@ generate: $(TEMP_DIR)  ## Generate code
 static-analysis: check-go-mod-tidy check-licenses ## Run all static analysis checks
 
 .PHONY: check-licenses
-check-licenses:  ## Ensure transitive dependencies are compliant with the current license policy
+check-licenses: bootstrap-tools ## Ensure transitive dependencies are compliant with the current license policy
 	$(call title,Checking for license compliance)
 	$(TOOL_DIR)/golicenses check ./...
 
 ## Testing targets #################################
 
 .PHONY: unit
-unit: $(TEMP_DIR)  ## Run unit tests (with coverage)
+unit: bootstrap-tools ## Run unit tests (with coverage)
 	$(call title,Running unit tests)
 	@status=0; rm -f $(TEMP_DIR)/unit-coverage-*.txt; \
 	for m in $(MODULES); do \
@@ -124,13 +132,13 @@ test:  ## Run tests; package=<dir> scopes to one package tree, exclude=<regex> s
 ## Application targets #################################
 
 .PHONY: fmt
-fmt: $(TEMP_DIR) ## Formats all go files
+fmt: bootstrap-tools ## Formats all go files
 	$(call title,Formatting code)
 	$(TOOL_DIR)/gofumpt -l -w -extra .
 	$(TOOL_DIR)/gci write -s standard -s default -s "prefix(github.com/khulnasoft)" -s "prefix($$($(GO) list -m ))" --skip-generated .
 
 .PHONY: sec
-sec: ## Run security checks
+sec: bootstrap-tools ## Run security checks
 	$(TOOL_DIR)/gitleaks detect .
 	@status=0; \
 	for m in $(MODULES); do \
@@ -141,7 +149,7 @@ sec: ## Run security checks
 	exit $$status
 
 .PHONY: lint
-lint: fmt ## Run linters on all go files
+lint: fmt bootstrap-tools ## Run linters on all go files
 	@status=0; \
 	for m in $(MODULES); do \
 		echo "Linting module $$m"; \
@@ -151,7 +159,7 @@ lint: fmt ## Run linters on all go files
 	@$(MAKE) sec
 
 .PHONY: lint-fix
-lint-fix: fmt ## Run linters on all go files and fix them
+lint-fix: fmt bootstrap-tools ## Run linters on all go files and fix them
 	@status=0; \
 	for m in $(MODULES); do \
 		( cd "$$m" && "$(TOOL_DIR)/golangci-lint" run --fix -v ) || status=$$?; \
