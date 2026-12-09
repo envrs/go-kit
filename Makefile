@@ -2,8 +2,8 @@ TEMP_DIR := ./.tmp
 GO ?= go
 JOBS ?= 8
 
-# Go modules in this repository: the root module plus nested modules.
-MODULES := . ./sqlconnect
+# Go modules in this repository.
+MODULES := .
 
 .DEFAULT_GOAL := help
 

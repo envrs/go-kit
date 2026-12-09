@@ -19,16 +19,19 @@ Always run `make lint` after making changes and before committing.
 
 ## Repository layout
 
-This repository contains multiple Go modules: the root module plus the nested
-module `sqlconnect/` (with its own `go.mod`). The `MODULES` variable in the
-`Makefile` drives `fmt`, `lint`, `test`, `unit` and `sec`, which all run per
-module; `package=`/`exclude=` apply within each module and modules without
-matching packages are skipped.
+This repository is a single Go module; `sqlconnect/` and `sqlbuilder/` are
+regular package trees inside it (their import paths remain
+`github.com/khulnasoft/go-kit/sqlconnect` and
+`github.com/khulnasoft/go-kit/sqlbuilder`). The `MODULES` variable in the
+`Makefile` drives `fmt`, `lint`, `test`, `unit` and `sec`; it exists to
+support nested modules if they are reintroduced, and `package=`/`exclude=`
+apply within each module.
 
 In `sqlbuilder/`, tests that need live databases are gated: the
 `dialect/{mysql,postgres,sqlserver}` suites run only when `MYSQL_URI`,
 `PG_URI` or `SQLSERVER_URI` is set, and the DB-backed `*_example_test.go`
-files compile only with `-tags integration`.
+files compile only with `-tags integration`. Tests under `sqlconnect/`
+spin up real databases via dockertest and need Docker.
 
 # Go Rules
 
